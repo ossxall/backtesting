@@ -23,6 +23,7 @@ import {
   createChartSeries,
   type OhlcvBar,
 } from "@backtest-chart";
+import { FormingCandleTracker } from "@aggregator/forming-candle";
 import type { IndicatorVisual } from "@open-charts/visual";
 import type { AggregatedOhlcvBar } from "@/services/aggregateOhlcv";
 import { isMainChartPane } from "@/utils/chartPane";
@@ -140,6 +141,10 @@ let indexedIndicatorPoints: readonly IndicatorValuePoint[] = [];
 let indexedIndicatorPointCount = 0;
 let chartUpdateFrame: number | null = null;
 let synchronizingCharts = false;
+const formingCandleTracker = new FormingCandleTracker();
+let formingBar: OhlcvBar | null = null;
+let formingBarTime: number | null = null;
+let renderedFormingBarTime: number | null = null;
 const chartTitle = computed(() => props.timeframe.toLowerCase());
 const chartBars = computed(() =>
   props.previewMode ? (props.previewChartBars ?? {}) : store.chartBars,
@@ -487,6 +492,8 @@ function flushChartDataUpdate(): void {
   if (!chart.value || !chartEnabled.value) return;
   const source = chartBars.value[props.timeframe] ?? [];
   const cursor = chartCursor.value;
+  const targetSourceIndex = upperBoundCompletedAtIndex(source, cursor);
+  const candidateFormingBar = getFormingBar(cursor);
   const sourceWasExtended =
     chartDataSource !== null &&
     source !== chartDataSource &&
@@ -497,6 +504,18 @@ function flushChartDataUpdate(): void {
     lastRenderedCursor === Number.NEGATIVE_INFINITY;
 
   if (rebuild) {
+    const completedFormingIndex = completedFormingBarIndex(
+      source,
+      targetSourceIndex,
+      candidateFormingBar,
+    );
+    // On the final dataset cursor Master already flushes the current bucket.
+    // Prefer that canonical bar rather than overlaying it as still forming.
+    formingBar = completedFormingIndex >= 0 ? null : candidateFormingBar;
+    // Indicator values are emitted when a higher-timeframe bar closes. Mask
+    // any already-loaded value for the in-progress bar to avoid leaking it
+    // while the display cursor is still inside that bucket.
+    formingBarTime = formingBar?.time ?? null;
     nextSourceIndex = upperBoundCompletedAtIndex(source, cursor);
     windowBars = source
       .slice(
@@ -506,11 +525,11 @@ function flushChartDataUpdate(): void {
       .map(({ bar }) => bar);
     withChartSynchronizationPaused(() => {
       for (const series of registeredSeries.values()) {
-        series.setData(windowBars);
+        setSeriesData(series);
       }
     });
+    renderedFormingBarTime = formingBarTime;
   } else {
-    const targetSourceIndex = upperBoundCompletedAtIndex(source, cursor);
     const maxBarsPerFrame = Math.max(
       1,
       Math.floor(
@@ -522,6 +541,15 @@ function flushChartDataUpdate(): void {
       targetSourceIndex,
       nextSourceIndex + maxBarsPerFrame,
     );
+    const completedFormingIndex = completedFormingBarIndex(
+      source,
+      targetSourceIndex,
+      candidateFormingBar,
+    );
+    const formingBarIsClosed =
+      completedFormingIndex >= 0 && completedFormingIndex < endSourceIndex;
+    formingBar = formingBarIsClosed ? null : candidateFormingBar;
+    formingBarTime = formingBar?.time ?? null;
     const additions = source
       .slice(nextSourceIndex, endSourceIndex)
       .map(({ bar }) => bar);
@@ -540,10 +568,66 @@ function flushChartDataUpdate(): void {
       });
     }
     if (nextSourceIndex < targetSourceIndex) scheduleChartDataUpdate();
+    else updateFormingSeries();
   }
 
   chartDataSource = source;
   lastRenderedCursor = cursor;
+}
+
+function getFormingBar(cursor: number): OhlcvBar | null {
+  if (props.previewMode || props.timeframe === "1m") return null;
+
+  return formingCandleTracker.at(
+    store.ohlcv,
+    cursor,
+    props.timeframe,
+  );
+}
+
+function completedFormingBarIndex(
+  bars: readonly AggregatedOhlcvBar[],
+  visibleCount: number,
+  forming: OhlcvBar | null,
+): number {
+  if (!forming || visibleCount === 0) return -1;
+  const latestVisibleIndex = visibleCount - 1;
+  return bars[latestVisibleIndex]?.bar.time === forming.time
+    ? latestVisibleIndex
+    : -1;
+}
+
+function setSeriesData(series: AnyChartSeries): void {
+  series.setData(windowBars);
+  if (formingBar) {
+    series.upsert(formingBar, {
+      maxDataPoints: MAX_RETAINED_CHART_BARS,
+      followLatest: props.followLatest,
+    });
+  }
+}
+
+function updateFormingSeries(): void {
+  if (!formingBar) {
+    renderedFormingBarTime = null;
+    return;
+  }
+
+  const newBucket = renderedFormingBarTime !== formingBar.time;
+  withChartSynchronizationPaused(() => {
+    for (const [key, series] of registeredSeries) {
+      // All series share the same time axis. Add the forming timestamp to
+      // indicator series once (as a null point), but only revise OHLC values
+      // on subsequent source ticks.
+      if (newBucket || key === `ohlc-${props.timeframe}`) {
+        series.upsert(formingBar!, {
+          maxDataPoints: MAX_RETAINED_CHART_BARS,
+          followLatest: props.followLatest,
+        });
+      }
+    }
+  });
+  renderedFormingBarTime = formingBar.time;
 }
 
 function upperBoundCompletedAtIndex(
@@ -712,7 +796,7 @@ function syncIndicatorSeries(): void {
       );
       const series = targetChart.api.addSeries(definition);
       registeredSeries.set(key, series);
-      series.setData(windowBars);
+      setSeriesData(series);
     }
   });
 }
@@ -772,7 +856,10 @@ function createIndicatorSeries(
     compute(data): IndicatorPoint[] {
       return data.map(({ time }) => ({
         time,
-        value: valueByTime.get(time) ?? null,
+        value:
+          time === formingBarTime
+            ? null
+            : (valueByTime.get(time) ?? null),
       }));
     },
     updateIncremental(
@@ -784,7 +871,10 @@ function createIndicatorSeries(
       if (!bar) return;
       const point = {
         time: bar.time,
-        value: valueByTime.get(bar.time) ?? null,
+        value:
+          bar.time === formingBarTime
+            ? null
+            : (valueByTime.get(bar.time) ?? null),
       };
       if (isNewBar || values.length === 0) values.push(point);
       else values[values.length - 1] = point;
@@ -1165,6 +1255,10 @@ onBeforeUnmount(() => {
   chartDataSource = null;
   lastRenderedCursor = Number.NEGATIVE_INFINITY;
   nextSourceIndex = 0;
+  formingCandleTracker.reset();
+  formingBar = null;
+  formingBarTime = null;
+  renderedFormingBarTime = null;
 });
 </script>
 

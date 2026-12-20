@@ -41,6 +41,8 @@ src/
     aggregator.ts
     candle-aggregator.test.ts
     candle-aggregator.ts
+    forming-candle.test.ts
+    forming-candle.ts
   consumer/
     jetstream-consumer.ts
   events/
@@ -908,6 +910,287 @@ function formatTimeframe(minutes: number): string {
   if (minutes % 1_440 === 0) return `${minutes / 1_440}d`;
   if (minutes % 60 === 0) return `${minutes / 60}h`;
   return `${minutes}m`;
+}
+````
+
+## File: src/aggregator/forming-candle.test.ts
+````typescript
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type { OhlcvBar } from "../indicators/series/types.js";
+import {
+  FormingCandleTracker,
+  timeframeDurationSeconds,
+} from "./forming-candle.js";
+
+function bar(
+  time: number,
+  open: number,
+  high: number,
+  low: number,
+  close: number,
+  volume = 1,
+): OhlcvBar {
+  return { time, open, high, low, close, volume };
+}
+
+test("forms a higher-timeframe candle from source bars through the cursor", () => {
+  const source = [
+    bar(0, 10, 12, 9, 11, 2),
+    bar(60, 11, 14, 10, 13, 3),
+    bar(120, 13, 15, 12, 14, 5),
+  ];
+  const tracker = new FormingCandleTracker();
+
+  assert.deepEqual(tracker.at(source, 0, "2m"), {
+    time: 0,
+    open: 10,
+    high: 12,
+    low: 9,
+    close: 11,
+    volume: 2,
+  });
+  assert.deepEqual(tracker.at(source, 1, "2m"), {
+    time: 0,
+    open: 10,
+    high: 14,
+    low: 9,
+    close: 13,
+    volume: 5,
+  });
+  // The next source bar is in the next bucket and is not included early.
+  assert.deepEqual(tracker.at(source, 1, "2m")?.close, 13);
+});
+
+test("starts a new bucket and rebuilds deterministically after a rewind", () => {
+  const source = [
+    bar(0, 10, 12, 9, 11, 2),
+    bar(60, 11, 14, 10, 13, 3),
+    bar(120, 13, 15, 12, 14, 5),
+    bar(180, 14, 16, 13, 15, 7),
+  ];
+  const tracker = new FormingCandleTracker();
+
+  tracker.at(source, 1, "2m");
+  assert.deepEqual(tracker.at(source, 3, "2m"), {
+    time: 120,
+    open: 13,
+    high: 16,
+    low: 12,
+    close: 15,
+    volume: 12,
+  });
+
+  const rewound = tracker.at(source, 1, "2m");
+  assert.deepEqual(rewound, {
+    time: 0,
+    open: 10,
+    high: 14,
+    low: 9,
+    close: 13,
+    volume: 5,
+  });
+  assert.deepEqual(tracker.at(source, 3, "2m"), {
+    time: 120,
+    open: 13,
+    high: 16,
+    low: 12,
+    close: 15,
+    volume: 12,
+  });
+});
+
+test("continues incrementally when the source array is append-only extended", () => {
+  const firstPage = [bar(0, 10, 12, 9, 11, 2), bar(60, 11, 14, 10, 13, 3)];
+  const tracker = new FormingCandleTracker();
+  tracker.at(firstPage, 1, "5m");
+
+  const secondPage = [...firstPage, bar(120, 13, 15, 12, 14, 5)];
+  assert.deepEqual(tracker.at(secondPage, 2, "5m"), {
+    time: 0,
+    open: 10,
+    high: 15,
+    low: 9,
+    close: 14,
+    volume: 10,
+  });
+});
+
+test("uses observed bars only and accepts second-based timeframes", () => {
+  const tracker = new FormingCandleTracker();
+  const source = [
+    bar(0, 10, 12, 9, 11),
+    bar(2, 11, 14, 10, 13),
+    bar(10, 13, 15, 12, 14),
+  ];
+
+  assert.deepEqual(tracker.at(source, 1, "10s"), {
+    time: 0,
+    open: 10,
+    high: 14,
+    low: 9,
+    close: 13,
+    volume: 2,
+  });
+  assert.equal(timeframeDurationSeconds("4h"), 14_400);
+  assert.equal(timeframeDurationSeconds("1s"), 1);
+  assert.equal(timeframeDurationSeconds("1ns"), null);
+});
+
+test("returns no forming candle for an unavailable cursor or unsupported timeframe", () => {
+  const tracker = new FormingCandleTracker();
+  const source = [bar(0, 10, 12, 9, 11)];
+
+  assert.equal(tracker.at(source, -1, "2m"), null);
+  assert.equal(tracker.at(source, 1, "2m"), null);
+  assert.equal(tracker.at(source, 0, "1M"), null);
+});
+````
+
+## File: src/aggregator/forming-candle.ts
+````typescript
+import type { OhlcvBar } from "../indicators/series/types.js";
+
+const TIMEFRAME_PATTERN = /^([1-9]\d*)(s|m|h|d)$/;
+const SECONDS_PER_UNIT: Record<string, number> = {
+  s: 1,
+  m: 60,
+  h: 3_600,
+  d: 86_400,
+};
+
+/**
+ * Converts a chart timeframe label into seconds.
+ *
+ * Chart timestamps are Unix seconds, independent of the source-bar
+ * granularity. This lets the forming-bar calculation work for 1m or 1s
+ * source data without assuming how many source bars belong to a timeframe.
+ */
+export function timeframeDurationSeconds(timeframe: string): number | null {
+  const match = TIMEFRAME_PATTERN.exec(timeframe);
+  if (!match) return null;
+
+  const count = Number(match[1]);
+  const unitSeconds = SECONDS_PER_UNIT[match[2]!];
+  if (unitSeconds === undefined) return null;
+  const duration = count * unitSeconds;
+  return Number.isSafeInteger(duration) && duration > 0 ? duration : null;
+}
+
+/**
+ * Incrementally builds the OHLCV bar for the bucket containing a display
+ * cursor. Only source bars at or before that cursor are included.
+ */
+export class FormingCandleTracker {
+  #source: readonly OhlcvBar[] | null = null;
+  #sourceLength = 0;
+  #lastSourceBar: OhlcvBar | null = null;
+  #lastIndex = -1;
+  #durationSeconds = 0;
+  #bucketStart: number | null = null;
+  #current: OhlcvBar | null = null;
+
+  at(
+    source: readonly OhlcvBar[],
+    cursor: number,
+    timeframe: string,
+  ): OhlcvBar | null {
+    const durationSeconds = timeframeDurationSeconds(timeframe);
+    const cursorBar = source[cursor];
+    if (
+      durationSeconds === null ||
+      !Number.isSafeInteger(cursor) ||
+      cursor < 0 ||
+      cursorBar === undefined ||
+      !Number.isFinite(cursorBar.time)
+    ) {
+      return null;
+    }
+
+    const bucketStart =
+      Math.floor(cursorBar.time / durationSeconds) * durationSeconds;
+    const canContinue =
+      this.#hasSameSourcePrefix(source) &&
+      durationSeconds === this.#durationSeconds &&
+      cursor >= this.#lastIndex &&
+      bucketStart === this.#bucketStart &&
+      this.#current !== null;
+
+    let current = canContinue ? { ...this.#current! } : null;
+    const firstIndex = canContinue
+      ? this.#lastIndex + 1
+      : lowerBoundTime(source, bucketStart);
+
+    for (let index = firstIndex; index <= cursor; index++) {
+      const bar = source[index];
+      if (!bar || bar.time < bucketStart) continue;
+
+      if (current === null) {
+        current = {
+          time: bucketStart,
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
+          volume: bar.volume,
+        };
+        continue;
+      }
+
+      current.high = Math.max(current.high, bar.high);
+      current.low = Math.min(current.low, bar.low);
+      current.close = bar.close;
+      current.volume += bar.volume;
+    }
+
+    if (current === null) return null;
+
+    this.#source = source;
+    this.#sourceLength = source.length;
+    this.#lastSourceBar = source.at(-1) ?? null;
+    this.#lastIndex = cursor;
+    this.#durationSeconds = durationSeconds;
+    this.#bucketStart = bucketStart;
+    this.#current = current;
+
+    // Return a copy so chart-series mutation cannot alter the accumulator.
+    return { ...current };
+  }
+
+  reset(): void {
+    this.#source = null;
+    this.#sourceLength = 0;
+    this.#lastSourceBar = null;
+    this.#lastIndex = -1;
+    this.#durationSeconds = 0;
+    this.#bucketStart = null;
+    this.#current = null;
+  }
+
+  #hasSameSourcePrefix(source: readonly OhlcvBar[]): boolean {
+    if (source === this.#source) return true;
+    if (
+      this.#sourceLength === 0 ||
+      source.length < this.#sourceLength ||
+      this.#lastSourceBar === null
+    ) {
+      return false;
+    }
+
+    return source[this.#sourceLength - 1] === this.#lastSourceBar;
+  }
+}
+
+function lowerBoundTime(bars: readonly OhlcvBar[], time: number): number {
+  let low = 0;
+  let high = bars.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (bars[middle]!.time < time) low = middle + 1;
+    else high = middle;
+  }
+  return low;
 }
 ````
 
