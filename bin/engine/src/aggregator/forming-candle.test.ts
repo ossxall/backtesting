@@ -100,6 +100,50 @@ test("continues incrementally when the source array is append-only extended", ()
   });
 });
 
+test("rebuilds when a same-length source array replaces historical values", () => {
+  const original = [
+    bar(0, 10, 12, 9, 11, 2),
+    bar(60, 11, 14, 10, 13, 3),
+  ];
+  const tracker = new FormingCandleTracker();
+  tracker.at(original, 1, "5m");
+
+  // Keep the last object so an append-only check based only on that object
+  // would incorrectly reuse the cached aggregate.
+  const corrected = [bar(0, 20, 22, 19, 21, 4), original[1]!];
+  assert.deepEqual(tracker.at(corrected, 1, "5m"), {
+    time: 0,
+    open: 20,
+    high: 22,
+    low: 10,
+    close: 13,
+    volume: 7,
+  });
+});
+
+test("rebuilds an extended source when a bar in the forming bucket changes", () => {
+  const original = [
+    bar(0, 10, 12, 9, 11, 2),
+    bar(60, 11, 14, 10, 13, 3),
+  ];
+  const tracker = new FormingCandleTracker();
+  tracker.at(original, 1, "5m");
+
+  const corrected = [
+    bar(0, 20, 22, 19, 21, 4),
+    original[1]!,
+    bar(120, 13, 15, 12, 14, 5),
+  ];
+  assert.deepEqual(tracker.at(corrected, 2, "5m"), {
+    time: 0,
+    open: 20,
+    high: 22,
+    low: 10,
+    close: 14,
+    volume: 12,
+  });
+});
+
 test("uses observed bars only and accepts second-based timeframes", () => {
   const tracker = new FormingCandleTracker();
   const source = [
