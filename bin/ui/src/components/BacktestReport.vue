@@ -13,19 +13,16 @@ interface ConfirmedBacktestReport {
   executionIntents: ExecutionIntent[];
 }
 
-interface TradeRow {
+interface ExecutionRow {
   id: string;
   positionSide: "long" | "short";
-  entryTimestamp: number;
-  entryIndex: number;
-  entryPrice: number;
+  effect: ExecutionIntent["payload"]["effect"];
+  reason: ExecutionIntent["payload"]["reason"] | null;
+  timestamp: number;
+  price: number;
   quantity: number;
-  exitTimestamp: number | null;
-  exitIndex: number | null;
-  exitPrice: number | null;
-  pnl: number | null;
-  pnlPercent: number | null;
-  open: boolean;
+  strategy: string;
+  tradePnl: number | null;
 }
 
 const props = defineProps<{
@@ -59,75 +56,21 @@ const executionIntents = computed(() => {
   }
   return intents.slice(0, low);
 });
-const trades = computed<TradeRow[]>(() => {
-  const openTrades: TradeRow[] = [];
-  const completed: TradeRow[] = [];
-  const orderedIntents = executionIntents.value;
-
-  for (const intent of orderedIntents) {
-    const fill = intent.payload;
-    const positionSide = fill.positionSide;
-    if (fill.effect === "open" || fill.effect === "add") {
-      openTrades.push({
-        id: intent.eventId,
-        positionSide,
-        entryTimestamp: fill.timestamp,
-        entryIndex: fill.index,
-        entryPrice: fill.price,
-        quantity: fill.quantity,
-        exitTimestamp: null,
-        exitIndex: null,
-        exitPrice: null,
-        pnl: null,
-        pnlPercent: null,
-        open: true,
-      });
-      continue;
-    }
-
-    let remaining = fill.quantity;
-    let closedIndex = 0;
-    while (remaining > 1e-10) {
-      const openTradeIndex = openTrades.findIndex(
-        (trade) => trade.positionSide === positionSide,
-      );
-      if (openTradeIndex < 0) break;
-      const openTrade = openTrades[openTradeIndex]!;
-      const closedQuantity = Math.min(remaining, openTrade.quantity);
-      const pnl =
-        (positionSide === "long"
-          ? fill.price - openTrade.entryPrice
-          : openTrade.entryPrice - fill.price) * closedQuantity;
-      completed.push({
-        ...openTrade,
-        id: `${intent.eventId}:${closedIndex}`,
-        quantity: closedQuantity,
-        exitTimestamp: fill.timestamp,
-        exitIndex: fill.index,
-        exitPrice: fill.price,
-        pnl,
-        pnlPercent:
-          openTrade.entryPrice * closedQuantity === 0
-            ? null
-            : (pnl / (openTrade.entryPrice * closedQuantity)) * 100,
-        open: false,
-      });
-      openTrade.quantity -= closedQuantity;
-      remaining -= closedQuantity;
-      closedIndex += 1;
-      if (openTrade.quantity <= 1e-10) openTrades.splice(openTradeIndex, 1);
-    }
-  }
-
-  for (const openTrade of openTrades) {
-    completed.push({
-      ...openTrade,
-      pnl: null,
-      pnlPercent: null,
-    });
-  }
-  return completed.reverse();
-});
+const executions = computed<ExecutionRow[]>(() =>
+  executionIntents.value
+    .map((intent) => ({
+      id: intent.eventId,
+      positionSide: intent.payload.positionSide,
+      effect: intent.payload.effect,
+      reason: intent.payload.reason ?? null,
+      timestamp: intent.payload.timestamp,
+      price: intent.payload.price,
+      quantity: intent.payload.quantity,
+      strategy: intent.payload.strategy,
+      tradePnl: intent.payload.tradePnl,
+    }))
+    .reverse(),
+);
 
 const reportLots = computed(() => {
   const state = portfolio.value;
@@ -212,78 +155,67 @@ const reportMetrics = computed(() => {
   };
 });
 
-const TRADES_PER_PAGE = 20;
-const tradesPage = ref(1);
-const paginatedTrades = computed(() => {
-  const start = (tradesPage.value - 1) * TRADES_PER_PAGE;
-  return trades.value
-    .slice(start, start + TRADES_PER_PAGE)
-    .map((trade) => {
-      if (!trade.open || currentPrice.value === null) return trade;
-      const pnl =
-        (trade.positionSide === "long"
-          ? currentPrice.value - trade.entryPrice
-          : trade.entryPrice - currentPrice.value) * trade.quantity;
-      return {
-        ...trade,
-        pnl,
-        pnlPercent:
-          trade.entryPrice * trade.quantity === 0
-            ? null
-            : (pnl / (trade.entryPrice * trade.quantity)) * 100,
-      };
-    });
+const EXECUTIONS_PER_PAGE = 20;
+const executionsPage = ref(1);
+const paginatedExecutions = computed(() => {
+  const start = (executionsPage.value - 1) * EXECUTIONS_PER_PAGE;
+  return executions.value.slice(start, start + EXECUTIONS_PER_PAGE);
 });
-const tradeRangeLabel = computed(() => {
-  if (trades.value.length === 0) return "0 rows";
-  const start = (tradesPage.value - 1) * TRADES_PER_PAGE + 1;
-  const end = Math.min(start + TRADES_PER_PAGE - 1, trades.value.length);
-  return `${start.toLocaleString("en-US")}–${end.toLocaleString("en-US")} of ${trades.value.length.toLocaleString("en-US")} rows`;
+const executionRangeLabel = computed(() => {
+  if (executions.value.length === 0) return "0 executions";
+  const start = (executionsPage.value - 1) * EXECUTIONS_PER_PAGE + 1;
+  const end = Math.min(
+    start + EXECUTIONS_PER_PAGE - 1,
+    executions.value.length,
+  );
+  return `${start.toLocaleString("en-US")}–${end.toLocaleString("en-US")} of ${executions.value.length.toLocaleString("en-US")} executions`;
 });
 watch(
-  () => Math.ceil(trades.value.length / TRADES_PER_PAGE),
+  () => Math.ceil(executions.value.length / EXECUTIONS_PER_PAGE),
   (pageCount) => {
-    tradesPage.value = Math.min(tradesPage.value, Math.max(1, pageCount));
+    executionsPage.value = Math.min(
+      executionsPage.value,
+      Math.max(1, pageCount),
+    );
   },
 );
 watch(
   () => props.report.status.backtest_id,
   () => {
-    tradesPage.value = 1;
+    executionsPage.value = 1;
   },
 );
 
-const columns: TableColumn<TradeRow>[] = [
+const columns: TableColumn<ExecutionRow>[] = [
   {
     accessorKey: "positionSide",
     header: "Position",
     cell: ({ row }) => row.original.positionSide === "long" ? "Long" : "Short",
   },
   {
-    accessorKey: "entryTimestamp",
-    header: "Entry",
-    cell: ({ row }) => formatDate(row.original.entryTimestamp),
+    accessorKey: "effect",
+    header: "Execution",
+    cell: ({ row }) => {
+      const effect = row.original.effect;
+      const label = effect.charAt(0).toUpperCase() + effect.slice(1);
+      const reason = row.original.reason;
+      if (!reason) return label;
+      return `${label} · ${reason === "stop-loss" ? "Stop-loss" : "Margin liquidation"}`;
+    },
   },
   {
-    accessorKey: "entryPrice",
-    header: "Entry price",
-    cell: ({ row }) => `${formatNumber(row.original.entryPrice)} USDT`,
+    accessorKey: "timestamp",
+    header: "Time",
+    cell: ({ row }) => formatDate(row.original.timestamp),
   },
   {
-    accessorKey: "exitTimestamp",
-    header: "Exit",
-    cell: ({ row }) =>
-      row.original.open
-        ? "Open"
-        : formatDate(row.original.exitTimestamp!),
+    accessorKey: "strategy",
+    header: "Strategy",
   },
   {
-    accessorKey: "exitPrice",
-    header: "Exit price",
-    cell: ({ row }) =>
-      row.original.exitPrice === null
-        ? "—"
-        : `${formatNumber(row.original.exitPrice)} USDT`,
+    accessorKey: "price",
+    header: "Price",
+    cell: ({ row }) => `${formatNumber(row.original.price)} USDT`,
   },
   {
     accessorKey: "quantity",
@@ -291,26 +223,12 @@ const columns: TableColumn<TradeRow>[] = [
     cell: ({ row }) => quantityFormatter.format(row.original.quantity),
   },
   {
-    accessorKey: "pnl",
-    header: "P&L",
+    accessorKey: "tradePnl",
+    header: "Realized P&L",
     cell: ({ row }) =>
-      row.original.pnl === null
+      row.original.tradePnl === null
         ? "—"
-        : `${row.original.pnl >= 0 ? "+" : ""}${formatNumber(row.original.pnl)} USDT`,
-    meta: {
-      class: {
-        td: "text-right font-medium",
-        th: "text-right",
-      },
-    },
-  },
-  {
-    accessorKey: "pnlPercent",
-    header: "Retorno",
-    cell: ({ row }) =>
-      row.original.pnlPercent === null
-        ? "—"
-        : `${row.original.pnlPercent >= 0 ? "+" : ""}${formatNumber(row.original.pnlPercent)}%`,
+        : `${row.original.tradePnl >= 0 ? "+" : ""}${formatNumber(row.original.tradePnl)} USDT`,
     meta: {
       class: {
         td: "text-right font-medium",
@@ -390,7 +308,7 @@ function formatDate(timestamp: number): string {
         </strong>
       </UCard>
       <UCard variant="subtle">
-        <p>Closed trades</p>
+        <p>Closed positions</p>
         <strong>{{ reportMetrics.closedTrades.toLocaleString("en-US") }}</strong>
       </UCard>
       <UCard variant="subtle">
@@ -433,30 +351,33 @@ function formatDate(timestamp: number): string {
       </div>
     </template>
 
-    <section class="report-trades" aria-labelledby="report-trades-heading">
+    <section
+      class="report-executions"
+      aria-labelledby="report-executions-heading"
+    >
       <div class="report-section-heading">
-        <h3 id="report-trades-heading">Trades</h3>
-        <span>{{ tradeRangeLabel }}</span>
+        <h3 id="report-executions-heading">Executions</h3>
+        <span>{{ executionRangeLabel }}</span>
       </div>
       <UTable
-        :data="paginatedTrades"
+        :data="paginatedExecutions"
         :columns="columns"
         sticky
         class="max-h-[min(32vh,22rem)]"
-        :empty-state="{ icon: 'i-lucide-chart-no-axes-combined', label: 'No trades executed yet.' }"
+        :empty-state="{ icon: 'i-lucide-chart-no-axes-combined', label: 'No executions yet.' }"
       />
       <div
-        v-if="trades.length > TRADES_PER_PAGE"
-        class="report-trades-pagination"
+        v-if="executions.length > EXECUTIONS_PER_PAGE"
+        class="report-executions-pagination"
       >
         <UPagination
-          v-model:page="tradesPage"
-          :total="trades.length"
-          :items-per-page="TRADES_PER_PAGE"
+          v-model:page="executionsPage"
+          :total="executions.length"
+          :items-per-page="EXECUTIONS_PER_PAGE"
           :sibling-count="1"
           show-edges
           size="sm"
-          aria-label="Trades pagination"
+          aria-label="Executions pagination"
         />
       </div>
     </section>
@@ -523,11 +444,11 @@ function formatDate(timestamp: number): string {
   color: var(--color-text);
 }
 
-.report-trades {
+.report-executions {
   min-width: 0;
 }
 
-.report-trades-pagination {
+.report-executions-pagination {
   display: flex;
   justify-content: flex-end;
   margin-top: var(--space-5);
@@ -546,7 +467,7 @@ function formatDate(timestamp: number): string {
   line-height: var(--text-title--line-height);
 }
 
-.report-trades :deep(table) {
+.report-executions :deep(table) {
   font-size: var(--text-small);
   line-height: var(--text-small--line-height);
 }

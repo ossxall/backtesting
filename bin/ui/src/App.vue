@@ -2763,7 +2763,7 @@ watch(tradesOpen, (open) => {
         <UModal
           v-model:open="tradesOpen"
           title="Backtest report"
-          description="Performance summary and trades at the selected cursor."
+          description="Performance summary and executions at the selected cursor."
           :overlay="false"
           :modal="false"
           :dismissible="false"
