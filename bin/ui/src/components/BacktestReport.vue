@@ -171,14 +171,6 @@ const positions = computed(() =>
     })
     .filter((position) => position !== null),
 );
-const closedTrades = computed(() => trades.value.filter((trade) => !trade.open));
-const winRate = computed(() => {
-  if (closedTrades.value.length === 0) return 0;
-  const winners = closedTrades.value.filter(
-    (trade) => (trade.pnl ?? 0) > 0,
-  ).length;
-  return (winners / closedTrades.value.length) * 100;
-});
 const reportMetrics = computed(() => {
   const state = portfolio.value;
   if (!state) return null;
@@ -216,7 +208,6 @@ const reportMetrics = computed(() => {
     totalPnl: equity - state.initialCash,
     realizedPnl: state.realizedPnl,
     closedTrades: state.closedTrades,
-    winRate: winRate.value,
     unrealizedPnl,
   };
 });
@@ -401,10 +392,6 @@ function formatDate(timestamp: number): string {
       <UCard variant="subtle">
         <p>Closed trades</p>
         <strong>{{ reportMetrics.closedTrades.toLocaleString("en-US") }}</strong>
-      </UCard>
-      <UCard variant="subtle">
-        <p>Tasa de acierto</p>
-        <strong>{{ formatNumber(reportMetrics.winRate) }}%</strong>
       </UCard>
       <UCard variant="subtle">
         <p>P&L no realizado</p>
