@@ -787,9 +787,10 @@ async fn analyze_sessions(
         let completion: CompletionsResponse = match serde_json::from_value(envelope.clone()) {
             Ok(completion) => completion,
             Err(error) => {
-                log_memory_provider_response_issue(
+                log_memory_provider_response(
                     attempt + 1,
                     "invalid_response_schema",
+                    status.as_u16(),
                     bytes.len(),
                     &envelope,
                     extract_memory_content(&envelope),
@@ -808,9 +809,10 @@ async fn analyze_sessions(
             .first()
             .and_then(|choice| choice.content());
         let Some(content) = content else {
-            log_memory_provider_response_issue(
+            log_memory_provider_response(
                 attempt + 1,
                 "no_content",
+                status.as_u16(),
                 bytes.len(),
                 &envelope,
                 None,
@@ -823,11 +825,22 @@ async fn analyze_sessions(
         };
 
         match serde_json::from_str::<MemoryPlan>(content) {
-            Ok(plan) => return Ok(plan),
+            Ok(plan) => {
+                log_memory_provider_response(
+                    attempt + 1,
+                    "none",
+                    status.as_u16(),
+                    bytes.len(),
+                    &envelope,
+                    Some(content),
+                );
+                return Ok(plan);
+            }
             Err(error) => {
-                log_memory_provider_response_issue(
+                log_memory_provider_response(
                     attempt + 1,
                     "invalid_memory_json",
+                    status.as_u16(),
                     bytes.len(),
                     &envelope,
                     Some(content),
@@ -867,13 +880,16 @@ async fn read_memory_http_error_preview(mut response: reqwest::Response) -> Opti
         .map(str::to_owned)
 }
 
-fn log_memory_provider_response_issue(
+fn log_memory_provider_response(
     attempt: usize,
     failure: &str,
+    status: u16,
     response_bytes: usize,
     envelope: &Value,
     content: Option<&str>,
 ) {
+    let request_id = safe_memory_log_label(envelope.get("id").and_then(Value::as_str));
+    let model = safe_memory_log_label(envelope.get("model").and_then(Value::as_str));
     let choice = envelope.pointer("/choices/0");
     let message = choice.and_then(|choice| choice.get("message"));
     let content_kind = match message.and_then(|message| message.get("content")) {
@@ -909,13 +925,67 @@ fn log_memory_provider_response_issue(
                 .and_then(Value::as_array)
                 .is_some_and(|details| !details.is_empty())
     });
+    let reasoning_bytes = message.map_or(0, |message| {
+        ["reasoning", "reasoning_content", "reasoning_text"]
+            .iter()
+            .filter_map(|field| message.get(field).and_then(Value::as_str))
+            .map(str::len)
+            .sum::<usize>()
+            + message
+                .get("reasoning_details")
+                .and_then(Value::as_array)
+                .and_then(|details| serde_json::to_vec(details).ok())
+                .map_or(0, |details| details.len())
+    });
+    let prompt_tokens = envelope
+        .pointer("/usage/prompt_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let completion_tokens = envelope
+        .pointer("/usage/completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let reasoning_tokens = envelope
+        .pointer("/usage/completion_tokens_details/reasoning_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let choice_count = envelope
+        .get("choices")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let tool_call_count = message
+        .and_then(|message| message.get("tool_calls"))
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
     let preview = content.map_or_else(
         || "<no message content>".to_owned(),
         sanitized_memory_preview,
     );
     eprintln!(
-        "OpenRouter memory response issue: attempt={attempt} failure={failure} response_bytes={response_bytes} finish_reason={finish_reason} content_kind={content_kind} reasoning_present={reasoning_present} content_preview={preview}"
+        "OpenRouter memory response: attempt={attempt} failure={failure} status={status} request_id={request_id} model={model} response_bytes={response_bytes} prompt_tokens={prompt_tokens} completion_tokens={completion_tokens} reasoning_tokens={reasoning_tokens} finish_reason={finish_reason} choice_count={choice_count} content_kind={content_kind} content_bytes={} reasoning_present={reasoning_present} reasoning_bytes={reasoning_bytes} tool_call_count={tool_call_count} content_preview={preview}",
+        content.map_or(0, str::len),
     );
+}
+
+fn safe_memory_log_label(value: Option<&str>) -> String {
+    let label = value
+        .unwrap_or("unknown")
+        .chars()
+        .take(100)
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | '/' | ':')
+            {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    if label.is_empty() {
+        "unknown".to_owned()
+    } else {
+        label
+    }
 }
 
 fn extract_memory_content(envelope: &Value) -> Option<&str> {
