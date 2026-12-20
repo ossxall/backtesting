@@ -1216,13 +1216,14 @@ onBeforeUnmount(() => {
           <UButton
             type="button"
             size="xs"
-            color="primary"
+            color="neutral"
             variant="ghost"
-            class="rounded-sm font-normal"
+            icon="i-lucide-italic"
+            square
+            :aria-label="`Indicators for ${timeframe} chart`"
+            :title="`Indicators for ${timeframe} chart`"
             @click="emit('indicators')"
-          >
-            Indicators
-          </UButton>
+          />
           <USwitch
             v-model="chartEnabled"
             size="xs"
