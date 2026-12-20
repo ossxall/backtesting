@@ -12,6 +12,7 @@ import {
   normalizeStrategyOrderIntent,
   type ExecutionIntent,
 } from "../executor/executor.js";
+import type { PortfolioState } from "../portfolio/portfolio.js";
 import {
   Indicators,
   type IndicatorValue,
@@ -39,6 +40,7 @@ export interface OnEventResult {
   indicatorMarkers: IndicatorMarker[];
   strategySignals: StrategySignalRecord[];
   executionIntents: ExecutionIntent[];
+  portfolioSnapshots: Array<{ index: number; portfolio: PortfolioState }>;
 }
 
 export type OnEventHandler = ((event: CursorEvent) => Promise<OnEventResult>) & {
@@ -72,6 +74,7 @@ type ProcessorResult = Pick<
   | "indicatorMarkers"
   | "strategySignals"
   | "executionIntents"
+  | "portfolioSnapshots"
 >;
 
 /**
@@ -217,6 +220,7 @@ function emptyResult(): ProcessorResult {
     indicatorMarkers: [],
     strategySignals: [],
     executionIntents: [],
+    portfolioSnapshots: [],
   };
 }
 
@@ -243,6 +247,8 @@ async function processAdvance(
   const indicatorMarkers: IndicatorMarker[] = [];
   const strategySignals: StrategySignalRecord[] = [];
   const executionIntents: ExecutionIntent[] = [];
+  const portfolioSnapshots: Array<{ index: number; portfolio: PortfolioState }> =
+    [];
   for (const [offset, { index, candle }] of event.candles.entries()) {
     const currentUpdates = processors.indicators.updateSourceBarWithMarkers(
       toOhlcvBar(candle),
@@ -277,14 +283,19 @@ async function processAdvance(
       context,
     );
     strategySignals.push(...currentOutputs.map(toStrategySignal));
-    executionIntents.push(
-      ...processors.executor.executeAtIndex(
-        event,
-        index,
-        candle,
-        currentOutputs,
-      ),
+    const strategyFills = processors.executor.executeAtIndex(
+      event,
+      index,
+      candle,
+      currentOutputs,
     );
+    executionIntents.push(...strategyFills);
+    if (beforeStrategy.fills.length > 0 || strategyFills.length > 0) {
+      portfolioSnapshots.push({
+        index,
+        portfolio: processors.executor.getOldState().portfolio,
+      });
+    }
     if ((offset + 1) % 128 === 0) await yieldToEventLoop();
   }
 
@@ -294,6 +305,7 @@ async function processAdvance(
     indicatorMarkers,
     strategySignals,
     executionIntents,
+    portfolioSnapshots,
   };
 }
 
@@ -388,6 +400,7 @@ async function replayThroughCursor(
     indicatorMarkers: [],
     strategySignals: [],
     executionIntents: [],
+    portfolioSnapshots: [],
   };
 }
 

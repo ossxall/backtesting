@@ -65,6 +65,7 @@ test("Runner halves chunks until outputs fit Master limits", () => {
     indicatorMarkers?: number;
     signals?: number;
     executions?: number;
+    portfolioSnapshots?: number;
   }) => ({
     indicatorValues: Array.from(
       { length: counts.indicators ?? 0 },
@@ -80,6 +81,10 @@ test("Runner halves chunks until outputs fit Master limits", () => {
     ),
     executionIntents: Array.from(
       { length: counts.executions ?? 0 },
+      () => ({} as never),
+    ),
+    portfolioSnapshots: Array.from(
+      { length: counts.portfolioSnapshots ?? 0 },
       () => ({} as never),
     ),
   });

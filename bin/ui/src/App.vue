@@ -48,6 +48,7 @@ import {
   type FinishProgress,
   type MasterUpdate,
   type MasterUpdateMessage,
+  type PortfolioState,
   type PlaybackSettings,
   type CursorReplayProgress,
 } from "@/services/master";
@@ -63,6 +64,7 @@ const DEFAULT_CHART_HEIGHT_PX = 480;
 const INDICATOR_PANE_HEIGHT_PX = 180;
 const CURSOR_REPLAY_POLL_INTERVAL_MS = 300;
 const CURSOR_REPLAY_STALL_TIMEOUT_MS = 5 * 60_000;
+const REPORT_SNAPSHOT_SETTLE_MS = 120;
 interface ChartSize {
   width: number;
   height: number;
@@ -81,9 +83,71 @@ const workspaceReplayBusy = ref(false);
 const tradesOpen = ref(false);
 const reportLoading = ref(false);
 const reportError = ref<string | null>(null);
-type ConfirmedReport = Awaited<ReturnType<typeof store.loadConfirmedReport>>;
-const confirmedReport = shallowRef<ConfirmedReport | null>(null);
-let reportLoadSequence = 0;
+const reportSnapshotLoading = ref(false);
+type LoadedBacktestReport = Awaited<
+  ReturnType<typeof store.loadConfirmedReport>
+>;
+type BacktestReportData = Omit<LoadedBacktestReport, "portfolioState"> & {
+  portfolioState: PortfolioState | null;
+};
+const historicalReportSnapshot = shallowRef<{
+  backtestId: string;
+  revisionId: string;
+  index: number;
+  portfolioState: PortfolioState;
+} | null>(null);
+const reportCursorIndex = computed(() =>
+  store.finishCompleted ? store.cursor : (store.view?.index ?? store.cursor),
+);
+const currentReport = computed<BacktestReportData | null>(() => {
+  const view = store.view;
+  const currentEngineState = store.engineState;
+  if (!view || view.backtest_id === null) return null;
+
+  const cursorIndex = reportCursorIndex.value;
+  if (cursorIndex < -1 || cursorIndex >= view.size) return null;
+  const index = cursorIndex < 0 ? null : cursorIndex;
+  const candle = index === null ? null : store.ohlcv[index];
+  const savedSnapshot = historicalReportSnapshot.value;
+  const livePortfolio =
+    index === view.index &&
+    currentEngineState?.backtest_id === view.backtest_id &&
+    currentEngineState.revision_id === view.revision_id &&
+    currentEngineState.cursor_index === index
+      ? currentEngineState.executor.portfolio
+      : null;
+  const portfolioState =
+    livePortfolio ??
+    (savedSnapshot?.backtestId === view.backtest_id &&
+    savedSnapshot.revisionId === view.revision_id &&
+    savedSnapshot.index === index
+      ? savedSnapshot.portfolioState
+      : null);
+
+  return {
+    status: {
+      ...view,
+      index,
+      can_prev: index !== null && index > 0,
+      can_next:
+        index === null ? view.size > 0 : index + 1 < view.size,
+      candle: candle
+        ? {
+            timestamp: Math.round(candle.time * 1_000),
+            open: candle.open,
+            high: candle.high,
+            low: candle.low,
+            close: candle.close,
+            volume: candle.volume,
+          }
+        : null,
+    },
+    portfolioState,
+    executionIntents: store.executionIntents,
+  };
+});
+let reportRefreshTimer: number | null = null;
+let reportSnapshotSequence = 0;
 const setupSymbol = ref("");
 const availableSymbols = ref<string[]>([]);
 const datasetsLoading = ref(true);
@@ -136,6 +200,7 @@ let chartGrid: Muuri | null = null;
 let chartDragContainer: HTMLDivElement | null = null;
 let chartGridResizeObserver: ResizeObserver | null = null;
 let stopActiveChartResize: (() => void) | null = null;
+let stopReportModalDrag: (() => void) | null = null;
 let chartGridWidth = 0;
 const lastFinishProgress = ref<FinishProgress | null>(null);
 const replayIterationDelayMs = computed(
@@ -211,6 +276,82 @@ function openEditor() {
   editorOpen.value = true;
 }
 
+function startReportModalDrag(event: PointerEvent): void {
+  if (event.button !== 0 || !event.isPrimary) return;
+  stopReportModalDrag?.();
+
+  const handle = event.currentTarget;
+  if (!(handle instanceof HTMLElement)) return;
+  const modal = handle.closest<HTMLElement>(".backtest-report-modal");
+  if (!modal) return;
+
+  event.preventDefault();
+  const pointerId = event.pointerId;
+  const startX = event.clientX;
+  const startY = event.clientY;
+  const bounds = modal.getBoundingClientRect();
+  const startOffsetX =
+    Number.parseFloat(
+      modal.style.getPropertyValue("--backtest-report-drag-x"),
+    ) || 0;
+  const startOffsetY =
+    Number.parseFloat(
+      modal.style.getPropertyValue("--backtest-report-drag-y"),
+    ) || 0;
+  let nextOffsetX = startOffsetX;
+  let nextOffsetY = startOffsetY;
+  let dragFrame: number | undefined;
+
+  const applyPosition = () => {
+    dragFrame = undefined;
+    modal.style.setProperty("--backtest-report-drag-x", `${nextOffsetX}px`);
+    modal.style.setProperty("--backtest-report-drag-y", `${nextOffsetY}px`);
+    modal.style.left = "calc(50% + var(--backtest-report-drag-x))";
+    modal.style.top = "calc(50% + var(--backtest-report-drag-y))";
+  };
+
+  const onPointerMove = (moveEvent: PointerEvent) => {
+    if (moveEvent.pointerId !== pointerId) return;
+    moveEvent.preventDefault();
+    const minOffsetX = startOffsetX + 8 - bounds.left;
+    const maxOffsetX = startOffsetX + window.innerWidth - 8 - bounds.right;
+    const minOffsetY = startOffsetY + 8 - bounds.top;
+    const maxOffsetY = startOffsetY + window.innerHeight - 8 - bounds.bottom;
+    nextOffsetX = Math.max(
+      minOffsetX,
+      Math.min(maxOffsetX, startOffsetX + moveEvent.clientX - startX),
+    );
+    nextOffsetY = Math.max(
+      minOffsetY,
+      Math.min(maxOffsetY, startOffsetY + moveEvent.clientY - startY),
+    );
+    if (dragFrame !== undefined) return;
+    dragFrame = window.requestAnimationFrame(applyPosition);
+  };
+
+  const finishDrag = (finishEvent: PointerEvent) => {
+    if (finishEvent.pointerId !== pointerId) return;
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", finishDrag);
+    window.removeEventListener("pointercancel", finishDrag);
+    if (dragFrame !== undefined) window.cancelAnimationFrame(dragFrame);
+    applyPosition();
+    stopReportModalDrag = null;
+  };
+
+  window.addEventListener("pointermove", onPointerMove, { passive: false });
+  window.addEventListener("pointerup", finishDrag);
+  window.addEventListener("pointercancel", finishDrag);
+  stopReportModalDrag = () => {
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", finishDrag);
+    window.removeEventListener("pointercancel", finishDrag);
+    if (dragFrame !== undefined) window.cancelAnimationFrame(dragFrame);
+    applyPosition();
+    stopReportModalDrag = null;
+  };
+}
+
 function dismissPlayGuide() {
   try {
     window.localStorage.setItem(PLAY_GUIDE_DISMISSED_STORAGE_KEY, "true");
@@ -226,24 +367,86 @@ function updatePlayGuideOpen(open: boolean) {
   if (!open) playGuideVisible.value = false;
 }
 
-async function openReport() {
-  const sequence = ++reportLoadSequence;
+function openReport() {
   tradesOpen.value = true;
-  reportLoading.value = true;
+  reportLoading.value = currentReport.value === null;
+  reportSnapshotLoading.value = false;
   reportError.value = null;
-  confirmedReport.value = null;
-  try {
-    const report = await store.loadConfirmedReport();
-    if (sequence === reportLoadSequence) confirmedReport.value = report;
-  } catch (error) {
-    if (sequence === reportLoadSequence) {
-      reportError.value = messageFrom(error);
-    }
-  } finally {
-    if (sequence === reportLoadSequence) reportLoading.value = false;
-  }
+  scheduleReportRefresh(reportCursorIndex.value);
 }
 
+function scheduleReportRefresh(cursorIndex: number): void {
+  reportSnapshotSequence += 1;
+  const sequence = reportSnapshotSequence;
+  if (reportRefreshTimer !== null) {
+    window.clearTimeout(reportRefreshTimer);
+    reportRefreshTimer = null;
+  }
+
+  const view = store.view;
+  if (!tradesOpen.value) {
+    reportSnapshotLoading.value = false;
+    return;
+  }
+  if (currentReport.value?.portfolioState) {
+    reportSnapshotLoading.value = false;
+    return;
+  }
+  if (
+    !store.finishCompleted ||
+    store.isAnimating ||
+    !view ||
+    view.backtest_id === null ||
+    cursorIndex < 0
+  ) {
+    reportSnapshotLoading.value = store.finishCompleted && store.isAnimating;
+    return;
+  }
+
+  const backtestId = view.backtest_id;
+  const revisionId = view.revision_id;
+  reportSnapshotLoading.value = true;
+
+  reportRefreshTimer = window.setTimeout(() => {
+    reportRefreshTimer = null;
+    void store
+      .loadConfirmedReport(cursorIndex)
+      .then((report) => {
+        if (
+          sequence !== reportSnapshotSequence ||
+          !tradesOpen.value ||
+          !store.finishCompleted ||
+          store.isAnimating ||
+          cursorIndex !== reportCursorIndex.value ||
+          backtestId !== store.view?.backtest_id ||
+          revisionId !== store.view?.revision_id ||
+          report.status.backtest_id !== backtestId ||
+          report.status.revision_id !== revisionId
+        ) {
+          return;
+        }
+        historicalReportSnapshot.value = {
+          backtestId,
+          revisionId,
+          index: cursorIndex,
+          portfolioState: report.portfolioState,
+        };
+        reportSnapshotLoading.value = false;
+        reportError.value = null;
+      })
+      .catch((error: unknown) => {
+        if (
+          sequence === reportSnapshotSequence &&
+          cursorIndex === reportCursorIndex.value &&
+          backtestId === store.view?.backtest_id &&
+          revisionId === store.view?.revision_id
+        ) {
+          reportSnapshotLoading.value = false;
+          reportError.value = messageFrom(error);
+        }
+      });
+  }, REPORT_SNAPSHOT_SETTLE_MS);
+}
 const setupSymbolError = computed(() => {
   if (datasetsLoading.value || datasetError.value) return undefined;
   if (availableSymbols.value.length === 0) {
@@ -958,13 +1161,38 @@ watch(
 );
 
 watch(
-  () => store.view?.index,
-  (index, previousIndex) => {
-    if (!tradesOpen.value || previousIndex == null || index === undefined) return;
-    if (index !== null && index >= previousIndex) return;
-    void openReport();
+  [
+    () => store.view?.backtest_id,
+    () => store.view?.revision_id,
+    () => store.finishCompleted,
+    () => store.isAnimating,
+    () => reportCursorIndex.value,
+  ],
+  ([backtestId, revisionId, , , cursorIndex], previous) => {
+    if (
+      previous &&
+      (backtestId !== previous[0] || revisionId !== previous[1])
+    ) {
+      historicalReportSnapshot.value = null;
+    }
+    if (previous && cursorIndex !== previous[4]) reportError.value = null;
+    if (tradesOpen.value) scheduleReportRefresh(cursorIndex);
   },
 );
+
+watch(currentReport, (report) => {
+  if (!report) return;
+  reportLoading.value = false;
+  if (report.portfolioState) {
+    reportSnapshotSequence += 1;
+    reportSnapshotLoading.value = false;
+    reportError.value = null;
+    if (reportRefreshTimer !== null) {
+      window.clearTimeout(reportRefreshTimer);
+      reportRefreshTimer = null;
+    }
+  }
+});
 
 function addCustomTimeframe() {
   if (
@@ -1608,6 +1836,12 @@ onMounted(() => {
 
 onUnmounted(() => {
   mounted = false;
+  reportSnapshotSequence += 1;
+  stopReportModalDrag?.();
+  if (reportRefreshTimer !== null) {
+    window.clearTimeout(reportRefreshTimer);
+    reportRefreshTimer = null;
+  }
   window.removeEventListener("keydown", handlePlaybackShortcut);
   destroyChartGrid();
   if (speedUpdateTimeout !== null) {
@@ -1625,6 +1859,18 @@ watch(timeframeRemovalOpen, (open) => {
   if (open || timeframeRemovalBusy.value) return;
   timeframeToRemove.value = null;
   timeframeRemovalError.value = null;
+});
+
+watch(tradesOpen, (open) => {
+  if (open) return;
+  reportSnapshotSequence += 1;
+  reportLoading.value = false;
+  reportSnapshotLoading.value = false;
+  if (reportRefreshTimer !== null) {
+    window.clearTimeout(reportRefreshTimer);
+    reportRefreshTimer = null;
+  }
+  stopReportModalDrag?.();
 });
 </script>
 
@@ -2216,7 +2462,7 @@ watch(timeframeRemovalOpen, (open) => {
             size="sm"
             :disabled="!store.view?.backtest_id || reportLoading"
             :loading="reportLoading"
-            @click="openReport"
+            @click="openReport()"
           >
             <FileText class="replay-icon" aria-hidden="true" />
             Report
@@ -2517,31 +2763,74 @@ watch(timeframeRemovalOpen, (open) => {
         <UModal
           v-model:open="tradesOpen"
           title="Backtest report"
-          description="Performance summary and trades from the last confirmed state."
-          scrollable
+          description="Performance summary and trades at the selected cursor."
+          :overlay="false"
+          :modal="false"
+          :dismissible="false"
           :ui="{
-            content: 'border border-border bg-background max-w-6xl',
-            header: 'border-b border-border',
+            content: 'backtest-report-modal border border-border bg-background max-w-5xl',
+            header: 'min-h-0 gap-2 border-b border-border px-4 py-2 sm:px-4',
+            wrapper: 'min-w-0 flex-1',
+            title: 'w-full text-sm',
+            description: 'mt-0.5 text-xs',
+            close: 'top-2 end-2',
             body: 'space-y-4',
           }"
         >
+          <template #title>
+            <span
+              class="block w-full cursor-grab select-none touch-none active:cursor-grabbing"
+              @pointerdown="startReportModalDrag"
+            >
+              Backtest report
+            </span>
+          </template>
           <template #body>
-            <div v-if="reportLoading" class="report-loading" role="status">
+            <div
+              v-if="reportLoading && !currentReport"
+              class="report-loading"
+              role="status"
+            >
               <UIcon
                 name="i-lucide-loader-circle"
                 class="report-loading-icon"
                 aria-hidden="true"
               />
-              Loading confirmed executions…
+              Waiting for engine state…
             </div>
-            <p v-else-if="reportError" class="report-error" role="alert">
+            <p
+              v-if="reportError && !currentReport"
+              class="report-error"
+              role="alert"
+            >
               {{ reportError }}
             </p>
-            <BacktestReport
-              v-else-if="confirmedReport"
-              :report="confirmedReport"
+            <UAlert
+              v-else-if="currentReport && !currentReport.portfolioState"
+              :color="reportError ? 'error' : 'neutral'"
+              variant="subtle"
+              :icon="
+                reportSnapshotLoading
+                  ? 'i-lucide-loader-circle'
+                  : 'i-lucide-shield-alert'
+              "
+              :title="
+                reportError
+                  ? 'Exact portfolio snapshot unavailable'
+                  : reportSnapshotLoading
+                    ? 'Loading exact cursor state'
+                    : 'Waiting for confirmed cursor state'
+              "
+              :description="
+                reportError ??
+                'Portfolio metrics are hidden until Master confirms the exact state for this cursor.'
+              "
             />
-            <p v-else class="report-loading">
+            <BacktestReport
+              v-if="currentReport"
+              :report="currentReport"
+            />
+            <p v-else-if="!reportLoading && !reportError" class="report-loading">
               There is no confirmed state to show yet.
             </p>
           </template>

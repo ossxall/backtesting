@@ -34,6 +34,7 @@ export async function publishEngineResult(
       indicator_markers: result.indicatorMarkers,
       strategy_signals: result.strategySignals,
       execution_intents: result.executionIntents,
+      portfolio_snapshots: result.portfolioSnapshots,
     }),
   );
   if (payload.byteLength > MAX_ENGINE_RESULT_PAYLOAD_BYTES) {

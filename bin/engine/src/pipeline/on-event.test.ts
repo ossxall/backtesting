@@ -93,6 +93,7 @@ test("preserves reusable processor instances and produces a recoverable engine_s
   assert.equal(first.completedBars.length, 3);
   assert.deepEqual(first.strategySignals, []);
   assert.deepEqual(first.executionIntents, []);
+  assert.deepEqual(first.portfolioSnapshots, []);
 
   const oldState = structuredClone(first.engine_state);
   oldState.indicator.latestByIndicatorAndTimeframe["bar-change-percent"] = {
@@ -487,6 +488,12 @@ test("runs explicit strategy orders with the configured cash-only pyramiding pol
   );
   assert.equal(result.executionIntents[0]?.payload.cash, 7_500);
   assert.equal(result.engine_state.executor.portfolio.longLots.length, 1);
+  assert.equal(result.portfolioSnapshots.length, 1);
+  assert.equal(result.portfolioSnapshots[0]?.index, 0);
+  assert.deepEqual(
+    result.portfolioSnapshots[0]?.portfolio,
+    result.engine_state.executor.portfolio,
+  );
   assert.equal(result.engine_state.executor.pendingOrders.length, 0);
 });
 

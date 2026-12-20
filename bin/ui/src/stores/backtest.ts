@@ -8,6 +8,7 @@ import {
   CANDLE_PAGE_SIZE,
   EXECUTION_PAGE_SIZE,
   getEngineSnapshot,
+  getPortfolioAtCursor,
   getStatus,
   loadCandles,
   loadChartBars,
@@ -23,6 +24,7 @@ import {
   type IndicatorValue,
   type IndicatorValuePoint,
   type MasterUpdate,
+  type PortfolioState,
   type StrategySignal,
   type MasterView,
 } from "@/services/master";
@@ -807,31 +809,75 @@ export const useBacktestStore = defineStore("backtest", {
       }
     },
 
-    async loadConfirmedReport() {
-      const backtestId = this.view?.backtest_id;
-      if (backtestId === null || backtestId === undefined) {
+    async loadConfirmedReport(cursorIndex?: number) {
+      const currentView = this.view;
+      const backtestId = currentView?.backtest_id;
+      if (backtestId === null || backtestId === undefined || !currentView) {
         throw new Error("There is no active backtest to report");
       }
+      const selectedCursorIndex = cursorIndex ?? this.cursor;
+      if (
+        !Number.isSafeInteger(selectedCursorIndex) ||
+        selectedCursorIndex < -1 ||
+        selectedCursorIndex >= currentView.size
+      ) {
+        throw new RangeError("Report cursor is outside the backtest dataset");
+      }
 
-      const snapshot = await waitForStableEngineState(backtestId);
-      this.assertSameBacktest(snapshot, backtestId);
-      const confirmedIndex = snapshot.status.index;
-      const executionIntents =
-        confirmedIndex === null
-          ? []
-          : await loadExecutionIntents(
-              backtestId,
-              0,
-              confirmedIndex + 1,
-            );
-      if (snapshot.engine_state === null) {
-        throw new Error("Master did not return the confirmed engine state");
+      const index = selectedCursorIndex < 0 ? null : selectedCursorIndex;
+      const currentEngineState = this.engineState;
+      let portfolioState: PortfolioState | null = null;
+      if (
+        currentEngineState?.backtest_id === backtestId &&
+        currentEngineState.revision_id === currentView.revision_id &&
+        currentEngineState.cursor_index === index
+      ) {
+        portfolioState = currentEngineState.executor.portfolio;
+      } else if (index !== null) {
+        const historicalPortfolio = await getPortfolioAtCursor(backtestId, index);
+        if (
+          historicalPortfolio.revision_id !== currentView.revision_id ||
+          historicalPortfolio.index !== index
+        ) {
+          throw new Error("Master returned a portfolio for a different cursor");
+        }
+        portfolioState = historicalPortfolio.portfolio;
+      }
+      if (!portfolioState) {
+        throw new Error("No exact portfolio state exists for this cursor");
+      }
+      if (
+        this.view?.backtest_id !== backtestId ||
+        this.view.revision_id !== currentView.revision_id
+      ) {
+        throw new Error("The backtest changed while loading the report");
+      }
+
+      const bar = index === null ? null : this.ohlcv[index];
+      if (index !== null && !bar) {
+        throw new Error("The candle for the report cursor is not loaded");
       }
 
       return {
-        status: snapshot.status,
-        engineState: snapshot.engine_state,
-        executionIntents,
+        status: {
+          ...currentView,
+          index,
+          can_prev: index !== null && index > 0,
+          can_next:
+            index === null ? currentView.size > 0 : index + 1 < currentView.size,
+          candle: bar
+            ? {
+                timestamp: Math.round(bar.time * 1_000),
+                open: bar.open,
+                high: bar.high,
+                low: bar.low,
+                close: bar.close,
+                volume: bar.volume,
+              }
+            : null,
+        },
+        portfolioState,
+        executionIntents: this.executionIntents,
       };
     },
 

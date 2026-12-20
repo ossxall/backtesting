@@ -163,6 +163,7 @@ async function processJob(job: ReplayJob): Promise<void> {
             indicator_markers: result.indicatorMarkers,
             strategy_signals: result.strategySignals,
             execution_intents: result.executionIntents,
+            portfolio_snapshots: result.portfolioSnapshots,
           },
         );
         if (!acknowledgement.continue) {

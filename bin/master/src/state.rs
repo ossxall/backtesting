@@ -42,6 +42,7 @@ const PROCESSING_CHUNK_INDICATOR_LIMIT: usize = 5_000 * 24;
 const PROCESSING_CHUNK_MARKER_LIMIT: usize = 5_000 * 24 * MAX_INDICATOR_MARKERS_PER_UPDATE;
 const PROCESSING_CHUNK_SIGNAL_LIMIT: usize = 5_000 * 4;
 const PROCESSING_CHUNK_EXECUTION_LIMIT: usize = 5_000 * 5;
+const PROCESSING_CHUNK_PORTFOLIO_SNAPSHOT_LIMIT: usize = 5_000;
 const RUNNER_LEASE_DURATION: Duration = Duration::from_secs(60);
 const VIEW_UPDATE_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -93,6 +94,8 @@ pub(crate) struct EngineResult {
     pub strategy_signals: Vec<Value>,
     #[serde(default)]
     pub execution_intents: Vec<Value>,
+    #[serde(default)]
+    pub portfolio_snapshots: Vec<Value>,
 }
 
 #[derive(Debug)]
@@ -255,6 +258,8 @@ pub struct RunnerProgressRequest {
     pub strategy_signals: Vec<Value>,
     #[serde(default)]
     pub execution_intents: Vec<Value>,
+    #[serde(default)]
+    pub portfolio_snapshots: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -272,6 +277,8 @@ pub struct ReplayRunnerProgressRequest {
     pub strategy_signals: Vec<Value>,
     #[serde(default)]
     pub execution_intents: Vec<Value>,
+    #[serde(default)]
+    pub portfolio_snapshots: Vec<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1486,6 +1493,11 @@ impl AppState {
             Some(request.from_index),
             request.through_index,
         )?;
+        let portfolio_snapshots = parse_portfolio_snapshot_records(
+            &request.portfolio_snapshots,
+            Some(request.from_index),
+            request.through_index,
+        )?;
 
         let mut next_job = snapshot
             .finish_job
@@ -1534,6 +1546,22 @@ impl AppState {
                 i64::try_from(request.through_index)?,
                 engine_state,
             )?;
+            for (index, portfolio) in &portfolio_snapshots {
+                store.queue_portfolio_snapshot(
+                    &mut pipe,
+                    backtest_id,
+                    i64::try_from(*index)?,
+                    portfolio,
+                )?;
+            }
+            if let Some(portfolio) = engine_state.pointer("/executor/portfolio") {
+                store.queue_portfolio_snapshot(
+                    &mut pipe,
+                    backtest_id,
+                    i64::try_from(request.through_index)?,
+                    portfolio,
+                )?;
+            }
             store.queue_app_state(&mut pipe, &persisted);
             let serialized_progress = serde_json::to_string(&next_job.progress)?;
             store.queue_finish_request(&mut pipe, next_job.idempotency_key, &serialized_progress);
@@ -1942,6 +1970,11 @@ impl AppState {
             &request.strategy_signals,
             &request.execution_intents,
         )?;
+        let portfolio_snapshots = parse_portfolio_snapshot_records(
+            &request.portfolio_snapshots,
+            Some(request.from_index),
+            request.through_index,
+        )?;
         let mut next_job = job;
         next_job.progress.processed_index = Some(request.through_index);
         let completed = request.through_index == next_job.progress.target_index;
@@ -1987,6 +2020,22 @@ impl AppState {
                 i64::try_from(request.through_index)?,
                 &request.engine_state,
             )?;
+            for (index, portfolio) in &portfolio_snapshots {
+                store.queue_portfolio_snapshot(
+                    &mut pipe,
+                    backtest_id,
+                    i64::try_from(*index)?,
+                    portfolio,
+                )?;
+            }
+            if let Some(portfolio) = request.engine_state.pointer("/executor/portfolio") {
+                store.queue_portfolio_snapshot(
+                    &mut pipe,
+                    backtest_id,
+                    i64::try_from(request.through_index)?,
+                    portfolio,
+                )?;
+            }
             store.queue_app_state(&mut pipe, &persisted);
             execute_atomic(&mut store, pipe)?;
         }
@@ -2218,6 +2267,86 @@ impl AppState {
             pending_op_seq,
             finish_progress: snapshot.finish_job.as_ref().map(|job| job.progress.clone()),
         })
+    }
+
+    pub async fn engine_state_at_cursor(
+        &self,
+        backtest_id: Uuid,
+        index: usize,
+    ) -> Result<Option<Value>> {
+        let snapshot = self.snapshot.lock().await;
+        ensure!(
+            matches!(snapshot.status, BacktestStatus::Ready)
+                && snapshot.backtest_id == Some(backtest_id),
+            "requested backtest is not active"
+        );
+        ensure!(
+            index < snapshot.candles.len(),
+            "cursor index is outside the dataset"
+        );
+        let dataset_sha256 = snapshot
+            .dataset_sha256
+            .as_deref()
+            .context("active backtest has no dataset hash")?;
+        let backtest_id_string = backtest_id.to_string();
+        let Some(engine_state) = self.store_lock()?.engine_snapshot(backtest_id, index)? else {
+            return Ok(None);
+        };
+        ensure!(
+            engine_state_matches(
+                &engine_state,
+                &backtest_id_string,
+                dataset_sha256,
+                Some(index),
+            ) && engine_state.get("revision_id").and_then(Value::as_str)
+                == Some(snapshot.revision_id.as_str()),
+            "confirmed engine state does not match the requested cursor"
+        );
+        Ok(Some(engine_state))
+    }
+
+    pub async fn portfolio_at_cursor(
+        &self,
+        backtest_id: Uuid,
+        index: usize,
+    ) -> Result<Option<Value>> {
+        let snapshot = self.snapshot.lock().await;
+        ensure!(
+            matches!(snapshot.status, BacktestStatus::Ready)
+                && snapshot.backtest_id == Some(backtest_id),
+            "requested backtest is not active"
+        );
+        ensure!(
+            index < snapshot.candles.len(),
+            "cursor index is outside the dataset"
+        );
+        ensure!(
+            snapshot
+                .index
+                .is_some_and(|confirmed_index| index <= confirmed_index),
+            "requested cursor is beyond the confirmed backtest state"
+        );
+        let Some((as_of_index, portfolio)) = self
+            .store_lock()?
+            .portfolio_snapshot_at_or_before(backtest_id, index)?
+        else {
+            return Ok(None);
+        };
+        ensure!(
+            as_of_index <= i64::try_from(index)?,
+            "portfolio snapshot is newer than the requested cursor"
+        );
+        ensure!(
+            portfolio.is_object(),
+            "persisted portfolio snapshot is not an object"
+        );
+        Ok(Some(serde_json::json!({
+            "backtest_id": backtest_id.to_string(),
+            "revision_id": snapshot.revision_id.clone(),
+            "index": index,
+            "as_of_index": as_of_index,
+            "portfolio": portfolio,
+        })))
     }
 
     pub fn subscribe_updates(&self) -> broadcast::Receiver<MasterUpdate> {
@@ -2892,6 +3021,11 @@ impl AppState {
             None,
             result.cursor_index.unwrap_or(0),
         )?;
+        let portfolio_snapshots = parse_portfolio_snapshot_records(
+            &result.portfolio_snapshots,
+            None,
+            result.cursor_index.unwrap_or(0),
+        )?;
         ensure!(
             engine_state.get("backtest_id").and_then(Value::as_str)
                 == result.backtest_id.as_deref(),
@@ -2984,6 +3118,26 @@ impl AppState {
                     .unwrap_or(-1),
                 engine_state,
             )?;
+            for (index, portfolio) in &portfolio_snapshots {
+                store.queue_portfolio_snapshot(
+                    &mut pipe,
+                    backtest_id,
+                    i64::try_from(*index)?,
+                    portfolio,
+                )?;
+            }
+            if let Some(portfolio) = engine_state.pointer("/executor/portfolio") {
+                store.queue_portfolio_snapshot(
+                    &mut pipe,
+                    backtest_id,
+                    result
+                        .cursor_index
+                        .map(i64::try_from)
+                        .transpose()?
+                        .unwrap_or(-1),
+                    portfolio,
+                )?;
+            }
         }
         store.queue_app_state(&mut pipe, &persisted);
         if let Some((request_id, request)) = request.as_ref() {
@@ -3618,6 +3772,81 @@ fn parse_execution_records(
         .collect()
 }
 
+fn parse_portfolio_snapshot_records(
+    snapshots: &[Value],
+    from_index: Option<usize>,
+    through_index: usize,
+) -> Result<Vec<(usize, Value)>> {
+    ensure!(
+        snapshots.len() <= PROCESSING_CHUNK_PORTFOLIO_SNAPSHOT_LIMIT,
+        "Runner chunk contains too many portfolio snapshots"
+    );
+    let mut previous_index = None;
+    snapshots
+        .iter()
+        .map(|snapshot| {
+            let index = snapshot
+                .get("index")
+                .and_then(Value::as_u64)
+                .context("portfolio snapshot has an invalid index")?;
+            let index = usize::try_from(index)?;
+            ensure!(
+                index <= through_index && from_index.is_none_or(|from| index >= from),
+                "portfolio snapshot index is outside the processed range"
+            );
+            ensure!(
+                previous_index.is_none_or(|previous| index > previous),
+                "portfolio snapshots must be ordered by unique indices"
+            );
+            previous_index = Some(index);
+
+            let portfolio = snapshot
+                .get("portfolio")
+                .filter(|portfolio| portfolio.is_object())
+                .context("portfolio snapshot is missing its portfolio state")?;
+            ensure!(
+                portfolio.get("version").and_then(Value::as_u64) == Some(1)
+                    && portfolio.get("longLots").is_some_and(Value::is_array)
+                    && portfolio.get("shortLots").is_some_and(Value::is_array),
+                "portfolio snapshot has an unsupported state"
+            );
+            for field in ["initialCash", "cash", "reservedCollateral", "realizedPnl"] {
+                let value = portfolio
+                    .get(field)
+                    .and_then(Value::as_f64)
+                    .with_context(|| format!("portfolio snapshot has an invalid {field}"))?;
+                ensure!(
+                    value.is_finite(),
+                    "portfolio snapshot {field} is not finite"
+                );
+            }
+            ensure!(
+                portfolio
+                    .get("reservedCollateral")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|value| value >= 0.0),
+                "portfolio snapshot collateral cannot be negative"
+            );
+            let closed_trades = portfolio
+                .get("closedTrades")
+                .and_then(Value::as_u64)
+                .context("portfolio snapshot has an invalid closedTrades count")?;
+            let _ = usize::try_from(closed_trades)?;
+            let long_lots = portfolio["longLots"]
+                .as_array()
+                .context("portfolio snapshot has invalid longLots")?;
+            let short_lots = portfolio["shortLots"]
+                .as_array()
+                .context("portfolio snapshot has invalid shortLots")?;
+            ensure!(
+                long_lots.len() + short_lots.len() <= 200,
+                "portfolio snapshot contains too many lots"
+            );
+            Ok((index, portfolio.clone()))
+        })
+        .collect()
+}
+
 fn replace_pending_cursor_event(
     store: &mut RedisStore,
     view: &BacktestView,
@@ -4198,6 +4427,110 @@ mod tests {
         assert!(parse_execution_records(&[inconsistent], Some(0), 0).is_err());
     }
 
+    #[test]
+    fn portfolio_snapshot_records_are_ordered_and_bound_to_the_runner_chunk() {
+        let portfolio = serde_json::json!({
+            "version": 1,
+            "initialCash": 10_000.0,
+            "cash": 10_000.0,
+            "reservedCollateral": 0.0,
+            "longLots": [],
+            "shortLots": [],
+            "realizedPnl": 0.0,
+            "closedTrades": 0
+        });
+        let snapshots = vec![
+            serde_json::json!({"index": 2, "portfolio": portfolio.clone()}),
+            serde_json::json!({"index": 5, "portfolio": portfolio}),
+        ];
+
+        let parsed = parse_portfolio_snapshot_records(&snapshots, Some(1), 5).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, 2);
+        assert_eq!(parsed[1].0, 5);
+        assert!(parse_portfolio_snapshot_records(&snapshots, Some(3), 5).is_err());
+
+        let out_of_order = vec![snapshots[1].clone(), snapshots[0].clone()];
+        assert!(parse_portfolio_snapshot_records(&out_of_order, None, 5).is_err());
+    }
+
+    #[test]
+    fn portfolio_history_uses_the_last_checkpoint_at_or_before_the_cursor() {
+        let prefix = temporary_redis_prefix();
+        let backtest_id = Uuid::new_v4();
+        let mut store = RedisStore::open(&test_redis_url(), prefix.clone()).unwrap();
+        let open_portfolio = serde_json::json!({
+            "version": 1,
+            "initialCash": 10_000.0,
+            "cash": 7_500.0,
+            "reservedCollateral": 0.0,
+            "longLots": [{
+                "id": "entry-99",
+                "quantity": 25.0,
+                "entryPrice": 100.0,
+                "stopLossPrice": null,
+                "entryIndex": 99,
+                "entryTimestamp": 5_940_000,
+                "signalId": "entry-99",
+                "strategy": "test",
+                "timeframe": "1m",
+                "reservedCollateral": 0.0
+            }],
+            "shortLots": [],
+            "realizedPnl": 0.0,
+            "closedTrades": 0
+        });
+        let closed_portfolio = serde_json::json!({
+            "version": 1,
+            "initialCash": 10_000.0,
+            "cash": 10_025.0,
+            "reservedCollateral": 0.0,
+            "longLots": [],
+            "shortLots": [],
+            "realizedPnl": 25.0,
+            "closedTrades": 1
+        });
+
+        let mut pipe = redis::pipe();
+        pipe.atomic();
+        store
+            .queue_portfolio_snapshot(&mut pipe, backtest_id, 99, &open_portfolio)
+            .unwrap();
+        store
+            .queue_portfolio_snapshot(&mut pipe, backtest_id, 100, &closed_portfolio)
+            .unwrap();
+        execute_atomic(&mut store, pipe).unwrap();
+
+        let at_99 = store
+            .portfolio_snapshot_at_or_before(backtest_id, 99)
+            .unwrap()
+            .unwrap();
+        assert_eq!(at_99.0, 99);
+        assert_eq!(at_99.1["longLots"].as_array().unwrap().len(), 1);
+        let at_100 = store
+            .portfolio_snapshot_at_or_before(backtest_id, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(at_100.0, 100);
+        assert!(at_100.1["longLots"].as_array().unwrap().is_empty());
+        assert_eq!(at_100.1["closedTrades"], 1);
+
+        let mut pipe = redis::pipe();
+        pipe.atomic();
+        store
+            .queue_truncate_backtest_after(&mut pipe, backtest_id, Some(99))
+            .unwrap();
+        execute_atomic(&mut store, pipe).unwrap();
+        let after_rewind = store
+            .portfolio_snapshot_at_or_before(backtest_id, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_rewind.0, 99);
+        assert_eq!(after_rewind.1["longLots"].as_array().unwrap().len(), 1);
+
+        store.clear().unwrap();
+    }
+
     #[tokio::test]
     async fn cursor_replay_runner_stops_at_its_exact_target_and_blocks_navigation() {
         let prefix = temporary_redis_prefix();
@@ -4287,6 +4620,7 @@ mod tests {
             indicator_markers: Vec::new(),
             strategy_signals: Vec::new(),
             execution_intents: Vec::new(),
+            portfolio_snapshots: Vec::new(),
         };
         let should_continue = state
             .apply_replay_runner_progress(replay_request.clone())
@@ -4304,6 +4638,10 @@ mod tests {
         assert_eq!(finished.status, ReplayStatus::Completed);
         assert_eq!(finished.processed_index, Some(2));
         assert_eq!(state.view().await.index, Some(2));
+        assert!(
+            state.portfolio_at_cursor(backtest_id, 3).await.is_err(),
+            "Master must not serve portfolio state beyond its confirmed cursor"
+        );
 
         let next_replay = state.start_replay_to(Uuid::new_v4(), 3).await.unwrap();
         let next_job = state.claim_replay_job().await.unwrap().unwrap();
@@ -4321,6 +4659,7 @@ mod tests {
                     indicator_markers: Vec::new(),
                     strategy_signals: Vec::new(),
                     execution_intents: Vec::new(),
+                    portfolio_snapshots: Vec::new(),
                 })
                 .await
                 .is_err()
@@ -4947,6 +5286,16 @@ mod tests {
         assert!(state.navigate_next(Uuid::new_v4()).await.is_err());
         assert!(state.set_playing(true).await.is_err());
 
+        let portfolio_checkpoint = serde_json::json!({
+            "version": 1,
+            "initialCash": 10_000.0,
+            "cash": 7_500.0,
+            "reservedCollateral": 0.0,
+            "longLots": [],
+            "shortLots": [],
+            "realizedPnl": 0.0,
+            "closedTrades": 0
+        });
         let engine_state = serde_json::json!({
             "schema_version": ENGINE_STATE_SCHEMA_VERSION,
             "engine_semantics_version": ENGINE_SEMANTICS_VERSION,
@@ -4957,7 +5306,9 @@ mod tests {
             "config_hash": "valid-config",
             "aggregator": {},
             "indicator": {},
-            "executor": {}
+            "executor": {
+                "portfolio": portfolio_checkpoint.clone()
+            }
         });
         let progress_request = RunnerProgressRequest {
             finish_id,
@@ -5018,6 +5369,10 @@ mod tests {
                         "entryPrice": 100.0
                     }
             })],
+            portfolio_snapshots: vec![serde_json::json!({
+                "index": 0,
+                "portfolio": portfolio_checkpoint.clone()
+            })],
         };
         let keep_running = state
             .apply_runner_progress(progress_request.clone())
@@ -5027,6 +5382,33 @@ mod tests {
         assert!(!keep_running);
         assert!(!state.apply_runner_progress(progress_request).await.unwrap());
         assert_eq!(state.view().await.index, Some(1));
+        let portfolio_checkpoint = state
+            .store_lock()
+            .unwrap()
+            .portfolio_snapshot_at_or_before(backtest_id, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(portfolio_checkpoint.0, 0);
+        let report_portfolio = state
+            .portfolio_at_cursor(backtest_id, 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(report_portfolio["index"], serde_json::json!(0));
+        assert_eq!(report_portfolio["as_of_index"], serde_json::json!(0));
+        assert_eq!(
+            report_portfolio["portfolio"],
+            serde_json::json!({
+                "version": 1,
+                "initialCash": 10_000.0,
+                "cash": 7_500.0,
+                "reservedCollateral": 0.0,
+                "longLots": [],
+                "shortLots": [],
+                "realizedPnl": 0.0,
+                "closedTrades": 0
+            })
+        );
         let progress = state
             .snapshot
             .lock()

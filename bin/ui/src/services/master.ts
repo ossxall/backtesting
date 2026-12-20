@@ -124,6 +124,14 @@ export interface PortfolioState {
   closedTrades: number;
 }
 
+export interface PortfolioAtCursor {
+  backtest_id: string;
+  revision_id: string;
+  index: number;
+  as_of_index: number;
+  portfolio: PortfolioState;
+}
+
 export interface ExecutorState {
   version: 3;
   portfolio: PortfolioState;
@@ -492,6 +500,44 @@ export async function getEngineSnapshot(): Promise<EngineSnapshotResponse> {
     pending_op_seq: pendingOpSeq as number | null,
     finish_progress: finishProgress,
   };
+}
+
+export async function getEngineStateAt(
+  backtestId: string,
+  index: number,
+): Promise<EngineState | null> {
+  if (!Number.isSafeInteger(index) || index < 0) {
+    throw new RangeError("Invalid engine-state cursor index");
+  }
+  const query = new URLSearchParams({
+    backtest_id: backtestId,
+    index: String(index),
+  });
+  const value = await requestJson(`/master/engine-state-at?${query.toString()}`);
+  return value === null ? null : parseEngineState(value);
+}
+
+export async function getPortfolioAtCursor(
+  backtestId: string,
+  index: number,
+): Promise<PortfolioAtCursor> {
+  if (!Number.isSafeInteger(index) || index < 0) {
+    throw new RangeError("Invalid portfolio cursor index");
+  }
+  const query = new URLSearchParams({
+    backtest_id: backtestId,
+    index: String(index),
+  });
+  const portfolioAtCursor = parsePortfolioAtCursor(
+    await requestJson(`/master/portfolio-at?${query.toString()}`),
+  );
+  if (
+    portfolioAtCursor.backtest_id !== backtestId ||
+    portfolioAtCursor.index !== index
+  ) {
+    throw new Error("Master returned a portfolio for a different cursor");
+  }
+  return portfolioAtCursor;
 }
 
 export async function loadCandles(
@@ -1055,6 +1101,31 @@ function parseEngineState(value: unknown): EngineState {
       latestByIndicatorAndTimeframe:
         value.indicator.latestByIndicatorAndTimeframe as IndicatorState["latestByIndicatorAndTimeframe"],
     },
+  };
+}
+
+function parsePortfolioAtCursor(value: unknown): PortfolioAtCursor {
+  if (
+    !isRecord(value) ||
+    typeof value.backtest_id !== "string" ||
+    typeof value.revision_id !== "string" ||
+    !Number.isSafeInteger(value.index) ||
+    typeof value.index !== "number" ||
+    value.index < 0 ||
+    !Number.isSafeInteger(value.as_of_index) ||
+    typeof value.as_of_index !== "number" ||
+    value.as_of_index < -1 ||
+    value.as_of_index > value.index ||
+    !isRecord(value.portfolio)
+  ) {
+    throw new Error("Invalid portfolio-at-cursor response");
+  }
+  return {
+    backtest_id: value.backtest_id,
+    revision_id: value.revision_id,
+    index: value.index,
+    as_of_index: value.as_of_index,
+    portfolio: parsePortfolioState(value.portfolio),
   };
 }
 

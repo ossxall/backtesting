@@ -25,6 +25,63 @@ pub async fn engine_state(State(state): State<Arc<AppState>>) -> impl IntoRespon
 }
 
 #[derive(serde::Deserialize)]
+pub struct EngineStateAtQuery {
+    backtest_id: Uuid,
+    index: usize,
+}
+
+pub async fn engine_state_at(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<EngineStateAtQuery>,
+) -> impl IntoResponse {
+    match state
+        .engine_state_at_cursor(query.backtest_id, query.index)
+        .await
+    {
+        Ok(engine_state) => (StatusCode::OK, Json(engine_state)).into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: error.to_string(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct PortfolioAtQuery {
+    backtest_id: Uuid,
+    index: usize,
+}
+
+pub async fn portfolio_at(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<PortfolioAtQuery>,
+) -> impl IntoResponse {
+    match state
+        .portfolio_at_cursor(query.backtest_id, query.index)
+        .await
+    {
+        Ok(Some(portfolio)) => (StatusCode::OK, Json(portfolio)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "No exact portfolio checkpoint exists at or before this cursor".to_string(),
+            }),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: error.to_string(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
 pub struct CandlesQuery {
     backtest_id: Uuid,
     #[serde(default)]

@@ -20,6 +20,7 @@ const MAX_CHUNK_INDICATOR_VALUES = RUNNER_PROCESSING_BATCH_SIZE * 24;
 const MAX_CHUNK_INDICATOR_MARKERS = MAX_CHUNK_INDICATOR_VALUES * 16;
 const MAX_CHUNK_STRATEGY_SIGNALS = RUNNER_PROCESSING_BATCH_SIZE * 4;
 const MAX_CHUNK_EXECUTION_INTENTS = RUNNER_PROCESSING_BATCH_SIZE * 5;
+const MAX_CHUNK_PORTFOLIO_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 
 interface FinishJob {
   finish_id: string;
@@ -138,6 +139,7 @@ async function processJob(job: FinishJob): Promise<void> {
             indicator_markers: result.indicatorMarkers,
             strategy_signals: result.strategySignals,
             execution_intents: result.executionIntents,
+            portfolio_snapshots: result.portfolioSnapshots,
           },
         );
         if (!acknowledgement.continue) {
@@ -211,16 +213,21 @@ export function nextRunnerBatchSize(
     | "indicatorMarkers"
     | "strategySignals"
     | "executionIntents"
+    | "portfolioSnapshots"
   >,
 ): number {
   if (!Number.isSafeInteger(batchSize) || batchSize < 1) {
     throw new RangeError("Runner batch size must be a positive integer");
   }
+  const portfolioSnapshotsJson = JSON.stringify(result.portfolioSnapshots);
   const fitsMasterLimits =
     result.indicatorValues.length <= MAX_CHUNK_INDICATOR_VALUES &&
     result.indicatorMarkers.length <= MAX_CHUNK_INDICATOR_MARKERS &&
     result.strategySignals.length <= MAX_CHUNK_STRATEGY_SIGNALS &&
-    result.executionIntents.length <= MAX_CHUNK_EXECUTION_INTENTS;
+    result.executionIntents.length <= MAX_CHUNK_EXECUTION_INTENTS &&
+    result.portfolioSnapshots.length <= batchSize &&
+    Buffer.byteLength(portfolioSnapshotsJson, "utf8") <=
+      MAX_CHUNK_PORTFOLIO_SNAPSHOT_BYTES;
   if (fitsMasterLimits) return batchSize;
   if (batchSize === 1) {
     throw new Error(

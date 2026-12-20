@@ -28,6 +28,16 @@ end
 return removed
 "#;
 
+const TRUNCATE_PORTFOLIO_SNAPSHOTS_LUA: &str = r#"
+local upper_bound = '(' .. ARGV[1]
+local members = redis.call('ZRANGEBYSCORE', KEYS[1], upper_bound, '+inf')
+for _, member in ipairs(members) do
+  redis.call('HDEL', KEYS[2], member)
+end
+redis.call('ZREMRANGEBYSCORE', KEYS[1], upper_bound, '+inf')
+return #members
+"#;
+
 #[derive(Clone, Debug)]
 pub struct AppStateRecord {
     pub status: String,
@@ -356,6 +366,38 @@ impl RedisStore {
             .transpose()
     }
 
+    pub fn portfolio_snapshot_at_or_before(
+        &mut self,
+        backtest_id: Uuid,
+        index: usize,
+    ) -> Result<Option<(i64, Value)>> {
+        let index_key = self.key(&format!("portfolio_snapshots:{backtest_id}"));
+        let checkpoints: Vec<String> = redis::cmd("ZREVRANGEBYSCORE")
+            .arg(&index_key)
+            .arg(i64::try_from(index)?)
+            .arg("-inf")
+            .arg("LIMIT")
+            .arg(0)
+            .arg(1)
+            .query(&mut self.connection)?;
+        let Some(checkpoint) = checkpoints.first() else {
+            return Ok(None);
+        };
+        let checkpoint_index = checkpoint
+            .parse::<i64>()
+            .context("portfolio snapshot index is invalid")?;
+        let serialized: Option<String> = self.connection.hget(
+            self.key(&format!("portfolio_snapshots:data:{backtest_id}")),
+            checkpoint,
+        )?;
+        let portfolio = serialized
+            .context("portfolio snapshot index points to a missing Redis value")
+            .and_then(|value| {
+                serde_json::from_str(&value).context("invalid persisted portfolio snapshot")
+            })?;
+        Ok(Some((checkpoint_index, portfolio)))
+    }
+
     pub fn queue_engine_snapshot(
         &self,
         pipe: &mut Pipeline,
@@ -367,6 +409,28 @@ impl RedisStore {
             .arg(self.key(&format!("engine_snapshots:{backtest_id}")))
             .arg(index)
             .arg(serde_json::to_string(state)?)
+            .ignore();
+        Ok(())
+    }
+
+    pub fn queue_portfolio_snapshot(
+        &self,
+        pipe: &mut Pipeline,
+        backtest_id: Uuid,
+        index: i64,
+        portfolio: &Value,
+    ) -> Result<()> {
+        let index_key = self.key(&format!("portfolio_snapshots:{backtest_id}"));
+        let data_key = self.key(&format!("portfolio_snapshots:data:{backtest_id}"));
+        pipe.cmd("ZADD")
+            .arg(index_key)
+            .arg(index)
+            .arg(index)
+            .ignore();
+        pipe.cmd("HSET")
+            .arg(data_key)
+            .arg(index)
+            .arg(serde_json::to_string(portfolio)?)
             .ignore();
         Ok(())
     }
@@ -399,6 +463,13 @@ impl RedisStore {
             .arg(TRUNCATE_SNAPSHOTS_LUA)
             .arg(1)
             .arg(self.key(&format!("engine_snapshots:{backtest_id}")))
+            .arg(upper_bound)
+            .ignore();
+        pipe.cmd("EVAL")
+            .arg(TRUNCATE_PORTFOLIO_SNAPSHOTS_LUA)
+            .arg(2)
+            .arg(self.key(&format!("portfolio_snapshots:{backtest_id}")))
+            .arg(self.key(&format!("portfolio_snapshots:data:{backtest_id}")))
             .arg(upper_bound)
             .ignore();
         Ok(())

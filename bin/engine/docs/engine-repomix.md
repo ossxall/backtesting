@@ -4850,6 +4850,7 @@ test("preserves reusable processor instances and produces a recoverable engine_s
   assert.equal(first.completedBars.length, 3);
   assert.deepEqual(first.strategySignals, []);
   assert.deepEqual(first.executionIntents, []);
+  assert.deepEqual(first.portfolioSnapshots, []);
 
   const oldState = structuredClone(first.engine_state);
   oldState.indicator.latestByIndicatorAndTimeframe["bar-change-percent"] = {
@@ -5244,6 +5245,12 @@ test("runs explicit strategy orders with the configured cash-only pyramiding pol
   );
   assert.equal(result.executionIntents[0]?.payload.cash, 7_500);
   assert.equal(result.engine_state.executor.portfolio.longLots.length, 1);
+  assert.equal(result.portfolioSnapshots.length, 1);
+  assert.equal(result.portfolioSnapshots[0]?.index, 0);
+  assert.deepEqual(
+    result.portfolioSnapshots[0]?.portfolio,
+    result.engine_state.executor.portfolio,
+  );
   assert.equal(result.engine_state.executor.pendingOrders.length, 0);
 });
 
@@ -6051,6 +6058,7 @@ import {
   normalizeStrategyOrderIntent,
   type ExecutionIntent,
 } from "../executor/executor.js";
+import type { PortfolioState } from "../portfolio/portfolio.js";
 import {
   Indicators,
   type IndicatorValue,
@@ -6078,6 +6086,7 @@ export interface OnEventResult {
   indicatorMarkers: IndicatorMarker[];
   strategySignals: StrategySignalRecord[];
   executionIntents: ExecutionIntent[];
+  portfolioSnapshots: Array<{ index: number; portfolio: PortfolioState }>;
 }
 
 export type OnEventHandler = ((event: CursorEvent) => Promise<OnEventResult>) & {
@@ -6111,6 +6120,7 @@ type ProcessorResult = Pick<
   | "indicatorMarkers"
   | "strategySignals"
   | "executionIntents"
+  | "portfolioSnapshots"
 >;
 
 /**
@@ -6256,6 +6266,7 @@ function emptyResult(): ProcessorResult {
     indicatorMarkers: [],
     strategySignals: [],
     executionIntents: [],
+    portfolioSnapshots: [],
   };
 }
 
@@ -6282,6 +6293,8 @@ async function processAdvance(
   const indicatorMarkers: IndicatorMarker[] = [];
   const strategySignals: StrategySignalRecord[] = [];
   const executionIntents: ExecutionIntent[] = [];
+  const portfolioSnapshots: Array<{ index: number; portfolio: PortfolioState }> =
+    [];
   for (const [offset, { index, candle }] of event.candles.entries()) {
     const currentUpdates = processors.indicators.updateSourceBarWithMarkers(
       toOhlcvBar(candle),
@@ -6316,14 +6329,19 @@ async function processAdvance(
       context,
     );
     strategySignals.push(...currentOutputs.map(toStrategySignal));
-    executionIntents.push(
-      ...processors.executor.executeAtIndex(
-        event,
-        index,
-        candle,
-        currentOutputs,
-      ),
+    const strategyFills = processors.executor.executeAtIndex(
+      event,
+      index,
+      candle,
+      currentOutputs,
     );
+    executionIntents.push(...strategyFills);
+    if (beforeStrategy.fills.length > 0 || strategyFills.length > 0) {
+      portfolioSnapshots.push({
+        index,
+        portfolio: processors.executor.getOldState().portfolio,
+      });
+    }
     if ((offset + 1) % 128 === 0) await yieldToEventLoop();
   }
 
@@ -6333,6 +6351,7 @@ async function processAdvance(
     indicatorMarkers,
     strategySignals,
     executionIntents,
+    portfolioSnapshots,
   };
 }
 
@@ -6427,6 +6446,7 @@ async function replayThroughCursor(
     indicatorMarkers: [],
     strategySignals: [],
     executionIntents: [],
+    portfolioSnapshots: [],
   };
 }
 
@@ -7092,6 +7112,7 @@ export async function publishEngineResult(
       indicator_markers: result.indicatorMarkers,
       strategy_signals: result.strategySignals,
       execution_intents: result.executionIntents,
+      portfolio_snapshots: result.portfolioSnapshots,
     }),
   );
   if (payload.byteLength > MAX_ENGINE_RESULT_PAYLOAD_BYTES) {

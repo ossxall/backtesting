@@ -51,6 +51,14 @@ pub fn app(state: Arc<AppState>) -> Router {
             "/master/engine-state",
             get(handlers::engine_state::engine_state),
         )
+        .route(
+            "/master/engine-state-at",
+            get(handlers::engine_state::engine_state_at),
+        )
+        .route(
+            "/master/portfolio-at",
+            get(handlers::engine_state::portfolio_at),
+        )
         .route("/master/candles", get(handlers::engine_state::candles))
         .route("/master/chart-bars", get(handlers::chart::chart_bars))
         .route(
