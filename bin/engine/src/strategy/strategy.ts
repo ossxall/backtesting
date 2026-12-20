@@ -53,8 +53,6 @@ interface StrategyOrderIntentBase {
   type: OrderType;
   timeframe: string;
   completedAtIndex: number;
-  /** Exact quantity. */
-  quantity?: number;
   /** Fraction of initial cash to allocate to a long entry. */
   cashFraction?: number;
   /** Fraction of initial equity to allocate as short notional. */
@@ -79,13 +77,46 @@ export type StrategyOrderIntent = StrategyOrderIntentBase &
   (
     | {
         positionSide: PositionSide;
-        action: PositionAction;
+        action: "open" | "add";
+        /** Exact entry quantity; omitted to use the configured sizing. */
+        quantity?: number;
         side?: never;
         effect?: never;
       }
     | {
-        side: OrderSide;
-        effect: OrderEffect;
+        positionSide: PositionSide;
+        action: "reduce";
+        /** Partial exits must specify an exact quantity. */
+        quantity: number;
+        side?: never;
+        effect?: never;
+      }
+    | {
+        positionSide: PositionSide;
+        action: "close";
+        /** A close exits the full position and must not specify a quantity. */
+        quantity?: never;
+        side?: never;
+        effect?: never;
+      }
+    | {
+        side: "buy";
+        effect: "open" | "add";
+        quantity?: number;
+        positionSide?: never;
+        action?: never;
+      }
+    | {
+        side: "sell";
+        effect: "reduce";
+        quantity: number;
+        positionSide?: never;
+        action?: never;
+      }
+    | {
+        side: "sell";
+        effect: "close";
+        quantity?: never;
         positionSide?: never;
         action?: never;
       }

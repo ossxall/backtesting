@@ -70,6 +70,76 @@ test("workspace validates explicit order intents and pyramiding config", async (
   assert.deepEqual(await validateSources(validIndicators, strategy), []);
 });
 
+test("workspace rejects quantities on close and requires quantity on reduce", async () => {
+  const strategyWith = (action: string, sizing = "") => `export function createStrategy(): BacktestStrategy {
+    return {
+      update: () => [{
+        kind: "order",
+        id: "exit-0",
+        strategy: "example",
+        positionSide: "long",
+        action: "${action}",
+        type: "market",
+        timeframe: "1m",
+        completedAtIndex: 0,
+        ${sizing}
+      }],
+      applyOldState: () => {},
+      getOldState: () => null,
+    };
+  }`;
+
+  const closeWithQuantity = await validateSources(
+    validIndicators,
+    strategyWith("close", "quantity: 1,"),
+  );
+  assert.notDeepEqual(closeWithQuantity, []);
+  assert.match(closeWithQuantity.join("\n"), /quantity|undefined/i);
+
+  const reduceWithoutQuantity = await validateSources(
+    validIndicators,
+    strategyWith("reduce"),
+  );
+  assert.notDeepEqual(reduceWithoutQuantity, []);
+  assert.match(reduceWithoutQuantity.join("\n"), /quantity/i);
+
+  assert.deepEqual(
+    await validateSources(validIndicators, strategyWith("reduce", "quantity: 1,")),
+    [],
+  );
+  assert.deepEqual(
+    await validateSources(validIndicators, strategyWith("close")),
+    [],
+  );
+});
+
+test("workspace rejects a shared helper that adds quantity to close intents", async () => {
+  const strategy = `function makeIntent(action: BacktestPositionAction): BacktestOrderIntent {
+    return {
+      kind: "order",
+      id: "exit-0",
+      strategy: "example",
+      positionSide: "long",
+      action,
+      type: "market",
+      timeframe: "1m",
+      completedAtIndex: 0,
+      quantity: 1,
+    };
+  }
+  export function createStrategy(): BacktestStrategy {
+    return {
+      update: () => [makeIntent("close")],
+      applyOldState: () => {},
+      getOldState: () => null,
+    };
+  }`;
+
+  const errors = await validateSources(validIndicators, strategy);
+  assert.notDeepEqual(errors, []);
+  assert.match(errors.join("\n"), /quantity|BacktestOrderIntent/i);
+});
+
 test("workspace exposes portfolio context and accepts explicit short orders", async () => {
   const strategy = `export function createStrategy(): BacktestStrategy {
     return {

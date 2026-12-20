@@ -4678,20 +4678,19 @@ test("processing a dataset in consecutive Runner batches matches one complete ba
           const value = values.find(({ name }) => name === "runner-close");
           if (value === undefined || value.value === null) return [];
           strategyUpdates++;
-          return [
-            {
-              kind: "order",
-              id: `runner:${value.completedAtIndex}`,
-              strategy: "runner-test",
-              side: strategyUpdates % 2 === 1 ? "buy" : "sell",
-              effect: strategyUpdates % 2 === 1 ? "open" : "close",
-              type: "market",
-              timeframe: value.timeframe,
-              completedAtIndex: value.completedAtIndex,
-              fastValue: value.value,
-              slowValue: 0,
-            },
-          ];
+          const order = {
+            kind: "order" as const,
+            id: `runner:${value.completedAtIndex}`,
+            strategy: "runner-test",
+            type: "market" as const,
+            timeframe: value.timeframe,
+            completedAtIndex: value.completedAtIndex,
+            fastValue: value.value,
+            slowValue: 0,
+          };
+          return strategyUpdates % 2 === 1
+            ? [{ ...order, side: "buy", effect: "open" }]
+            : [{ ...order, side: "sell", effect: "close" }];
         },
         applyOldState(state) {
           if (typeof state === "object" && state !== null && "updates" in state) {
@@ -6956,8 +6955,6 @@ interface StrategyOrderIntentBase {
   type: OrderType;
   timeframe: string;
   completedAtIndex: number;
-  /** Exact quantity. */
-  quantity?: number;
   /** Fraction of initial cash to allocate to a long entry. */
   cashFraction?: number;
   /** Fraction of initial equity to allocate as short notional. */
@@ -6982,13 +6979,46 @@ export type StrategyOrderIntent = StrategyOrderIntentBase &
   (
     | {
         positionSide: PositionSide;
-        action: PositionAction;
+        action: "open" | "add";
+        /** Exact entry quantity; omitted to use the configured sizing. */
+        quantity?: number;
         side?: never;
         effect?: never;
       }
     | {
-        side: OrderSide;
-        effect: OrderEffect;
+        positionSide: PositionSide;
+        action: "reduce";
+        /** Partial exits must specify an exact quantity. */
+        quantity: number;
+        side?: never;
+        effect?: never;
+      }
+    | {
+        positionSide: PositionSide;
+        action: "close";
+        /** A close exits the full position and must not specify a quantity. */
+        quantity?: never;
+        side?: never;
+        effect?: never;
+      }
+    | {
+        side: "buy";
+        effect: "open" | "add";
+        quantity?: number;
+        positionSide?: never;
+        action?: never;
+      }
+    | {
+        side: "sell";
+        effect: "reduce";
+        quantity: number;
+        positionSide?: never;
+        action?: never;
+      }
+    | {
+        side: "sell";
+        effect: "close";
+        quantity?: never;
         positionSide?: never;
         action?: never;
       }
@@ -10066,6 +10096,76 @@ test("workspace validates explicit order intents and pyramiding config", async (
   assert.deepEqual(await validateSources(validIndicators, strategy), []);
 });
 
+test("workspace rejects quantities on close and requires quantity on reduce", async () => {
+  const strategyWith = (action: string, sizing = "") => `export function createStrategy(): BacktestStrategy {
+    return {
+      update: () => [{
+        kind: "order",
+        id: "exit-0",
+        strategy: "example",
+        positionSide: "long",
+        action: "${action}",
+        type: "market",
+        timeframe: "1m",
+        completedAtIndex: 0,
+        ${sizing}
+      }],
+      applyOldState: () => {},
+      getOldState: () => null,
+    };
+  }`;
+
+  const closeWithQuantity = await validateSources(
+    validIndicators,
+    strategyWith("close", "quantity: 1,"),
+  );
+  assert.notDeepEqual(closeWithQuantity, []);
+  assert.match(closeWithQuantity.join("\n"), /quantity|undefined/i);
+
+  const reduceWithoutQuantity = await validateSources(
+    validIndicators,
+    strategyWith("reduce"),
+  );
+  assert.notDeepEqual(reduceWithoutQuantity, []);
+  assert.match(reduceWithoutQuantity.join("\n"), /quantity/i);
+
+  assert.deepEqual(
+    await validateSources(validIndicators, strategyWith("reduce", "quantity: 1,")),
+    [],
+  );
+  assert.deepEqual(
+    await validateSources(validIndicators, strategyWith("close")),
+    [],
+  );
+});
+
+test("workspace rejects a shared helper that adds quantity to close intents", async () => {
+  const strategy = `function makeIntent(action: BacktestPositionAction): BacktestOrderIntent {
+    return {
+      kind: "order",
+      id: "exit-0",
+      strategy: "example",
+      positionSide: "long",
+      action,
+      type: "market",
+      timeframe: "1m",
+      completedAtIndex: 0,
+      quantity: 1,
+    };
+  }
+  export function createStrategy(): BacktestStrategy {
+    return {
+      update: () => [makeIntent("close")],
+      applyOldState: () => {},
+      getOldState: () => null,
+    };
+  }`;
+
+  const errors = await validateSources(validIndicators, strategy);
+  assert.notDeepEqual(errors, []);
+  assert.match(errors.join("\n"), /quantity|BacktestOrderIntent/i);
+});
+
 test("workspace exposes portfolio context and accepts explicit short orders", async () => {
   const strategy = `export function createStrategy(): BacktestStrategy {
     return {
@@ -11290,17 +11390,39 @@ ${INDICATOR_VISUAL_TYPE_DECLARATIONS}
 interface BacktestOrderIntentBase {
   kind: "order"; id: string; strategy: string;
   type: "market" | "limit" | "stop"; timeframe: BacktestTimeframe;
-  completedAtIndex: number; quantity?: number; cashFraction?: number;
+  completedAtIndex: number; cashFraction?: number;
   notionalFraction?: number; price?: number; stopLossPercent?: number;
   fastValue?: number; slowValue?: number;
 }
 type BacktestOrderIntent = BacktestOrderIntentBase & (
   | {
-      positionSide: BacktestPositionSide; action: BacktestPositionAction;
+      positionSide: BacktestPositionSide; action: "open" | "add";
+      quantity?: number;
       side?: never; effect?: never;
     }
   | {
-      side: "buy" | "sell"; effect: BacktestPositionAction;
+      positionSide: BacktestPositionSide; action: "reduce";
+      quantity: number;
+      side?: never; effect?: never;
+    }
+  | {
+      positionSide: BacktestPositionSide; action: "close";
+      quantity?: never;
+      side?: never; effect?: never;
+    }
+  | {
+      side: "buy"; effect: "open" | "add";
+      quantity?: number;
+      positionSide?: never; action?: never;
+    }
+  | {
+      side: "sell"; effect: "reduce";
+      quantity: number;
+      positionSide?: never; action?: never;
+    }
+  | {
+      side: "sell"; effect: "close";
+      quantity?: never;
       positionSide?: never; action?: never;
     }
 );
@@ -12929,7 +13051,7 @@ Las EMA integradas permanecen en el catálogo y están desactivadas por defecto.
 
 `Executor` administra una `Portfolio` con capital inicial de 10 000. No permite mantener una posición long y otra short simultáneamente. Las órdenes nuevas especifican `positionSide` (`long` o `short`), `action` (`open`, `add`, `reduce` o `close`) y `type` (`market`, `limit` o `stop`). El par anterior `side`/`effect` sigue aceptado como formato long-only para revisiones guardadas; las antiguas señales sin `kind: "order"` no se aceptan.
 
-Las órdenes market se ejecutan al cierre de la vela actual; limit y stop se activan desde la vela siguiente. Las salidas son reduce-only y las reducciones parciales cierran tramos FIFO; las salidas pendientes se descartan al quedar flat. Las órdenes que coinciden en una vela se procesan por índice de creación e ID. Los stop-loss por tramo y las liquidaciones de margen se procesan antes de órdenes pendientes y de la estrategia.
+Las órdenes market se ejecutan al cierre de la vela actual; limit y stop se activan desde la vela siguiente. `reduce` requiere `quantity` exacta y `close` cierra toda la posición sin `quantity`; el contrato TypeScript valida ambas reglas antes de aplicar una estrategia. Las salidas son reduce-only y las reducciones parciales cierran tramos FIFO; las salidas pendientes se descartan al quedar flat. Las órdenes que coinciden en una vela se procesan por índice de creación e ID. Los stop-loss por tramo y las liquidaciones de margen se procesan antes de órdenes pendientes y de la estrategia.
 
 Los cortos reciben el precio de venta en efectivo, pero ese efectivo y el margen inicial quedan restringidos como colateral. El patrimonio marca las posiciones long y short al precio actual. Si cae por debajo del margen de mantenimiento, el Executor liquida los cortos al máximo intravela (o al precio de apertura si el déficit ya existe al abrir). No se modelan comisiones, slippage ni costes de préstamo.
 

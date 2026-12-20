@@ -1056,17 +1056,39 @@ ${INDICATOR_VISUAL_TYPE_DECLARATIONS}
 interface BacktestOrderIntentBase {
   kind: "order"; id: string; strategy: string;
   type: "market" | "limit" | "stop"; timeframe: BacktestTimeframe;
-  completedAtIndex: number; quantity?: number; cashFraction?: number;
+  completedAtIndex: number; cashFraction?: number;
   notionalFraction?: number; price?: number; stopLossPercent?: number;
   fastValue?: number; slowValue?: number;
 }
 type BacktestOrderIntent = BacktestOrderIntentBase & (
   | {
-      positionSide: BacktestPositionSide; action: BacktestPositionAction;
+      positionSide: BacktestPositionSide; action: "open" | "add";
+      quantity?: number;
       side?: never; effect?: never;
     }
   | {
-      side: "buy" | "sell"; effect: BacktestPositionAction;
+      positionSide: BacktestPositionSide; action: "reduce";
+      quantity: number;
+      side?: never; effect?: never;
+    }
+  | {
+      positionSide: BacktestPositionSide; action: "close";
+      quantity?: never;
+      side?: never; effect?: never;
+    }
+  | {
+      side: "buy"; effect: "open" | "add";
+      quantity?: number;
+      positionSide?: never; action?: never;
+    }
+  | {
+      side: "sell"; effect: "reduce";
+      quantity: number;
+      positionSide?: never; action?: never;
+    }
+  | {
+      side: "sell"; effect: "close";
+      quantity?: never;
       positionSide?: never; action?: never;
     }
 );

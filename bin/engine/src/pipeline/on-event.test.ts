@@ -285,20 +285,19 @@ test("processing a dataset in consecutive Runner batches matches one complete ba
           const value = values.find(({ name }) => name === "runner-close");
           if (value === undefined || value.value === null) return [];
           strategyUpdates++;
-          return [
-            {
-              kind: "order",
-              id: `runner:${value.completedAtIndex}`,
-              strategy: "runner-test",
-              side: strategyUpdates % 2 === 1 ? "buy" : "sell",
-              effect: strategyUpdates % 2 === 1 ? "open" : "close",
-              type: "market",
-              timeframe: value.timeframe,
-              completedAtIndex: value.completedAtIndex,
-              fastValue: value.value,
-              slowValue: 0,
-            },
-          ];
+          const order = {
+            kind: "order" as const,
+            id: `runner:${value.completedAtIndex}`,
+            strategy: "runner-test",
+            type: "market" as const,
+            timeframe: value.timeframe,
+            completedAtIndex: value.completedAtIndex,
+            fastValue: value.value,
+            slowValue: 0,
+          };
+          return strategyUpdates % 2 === 1
+            ? [{ ...order, side: "buy", effect: "open" }]
+            : [{ ...order, side: "sell", effect: "close" }];
         },
         applyOldState(state) {
           if (typeof state === "object" && state !== null && "updates" in state) {
