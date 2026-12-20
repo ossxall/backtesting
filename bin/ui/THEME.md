@@ -282,8 +282,10 @@ by background tone and a faint border.
   shrink the progress pill; cap aggregator trigger text at 90 px.
 - **At 560 px and below:** setup cards become one column; welcome padding is
   `28px 18px`; header side padding is 9 px; app header stays 44 px and replay
-  bar grows to 64 px. Reduce toolbar gaps to 6 px, hide action and aggregator
+  bar grows to 64 px. Header group gaps become 8 px; hide action and aggregator
   text labels, compact replay controls, and allow them to wrap.
+- Header groups share a 12 px gap by default so vertical dividers have matching
+  spacing.
 - **At 380 px and below:** hide the header information separator.
 - **At viewport heights of 560 px and below:** header and replay rows become
   40 px.

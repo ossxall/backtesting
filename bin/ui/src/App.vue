@@ -3046,6 +3046,7 @@ watch(timeframeRemovalOpen, (open) => {
   align-items: center;
   justify-content: space-between;
   min-width: 0;
+  --header-item-gap: 12px;
   padding: 0 16px;
   border-bottom: 1px solid var(--color-border);
   background: var(--theme-header-overlay);
@@ -3061,7 +3062,7 @@ watch(timeframeRemovalOpen, (open) => {
   flex: 1;
   min-width: 0;
   align-items: center;
-  gap: clamp(12px, 1.5vw, 20px);
+  gap: var(--header-item-gap);
 }
 
 .header-stat {
@@ -3120,7 +3121,7 @@ watch(timeframeRemovalOpen, (open) => {
 .app-toolbar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--header-item-gap);
 }
 
 .header-status-slot {
@@ -3614,12 +3615,13 @@ watch(timeframeRemovalOpen, (open) => {
   }
 
   .app-header {
+    --header-item-gap: 8px;
+
     padding: 0 9px;
   }
 
   .app-toolbar {
     flex: 0 0 auto;
-    gap: 8px;
   }
 
   .header-action-label {
@@ -3640,7 +3642,6 @@ watch(timeframeRemovalOpen, (open) => {
 
   .market-summary {
     flex: 1 1 auto;
-    gap: 8px;
   }
 
   .market-summary > .app-heading {
