@@ -210,6 +210,14 @@ export const useBacktestStore = defineStore("backtest", {
       this.animationPaused = paused;
     },
 
+    stopAnimationAt(targetIndex: number | null) {
+      this.animationEpoch += 1;
+      this.displayIndex = targetIndex ?? -1;
+      this.animationTargetIndex = targetIndex;
+      this.isAnimating = false;
+      this.animationPaused = false;
+    },
+
     setAnimationDelay(delayMs: number) {
       this.animationDelayMs =
         Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
@@ -383,7 +391,7 @@ export const useBacktestStore = defineStore("backtest", {
           snapshot.status,
           snapshot.engine_state,
           data,
-          isCompletedFinish(snapshot.finish_progress, snapshot.status),
+          isCompletedFinish(snapshot.finish_progress),
         );
         this.pendingNavigation = null;
         this.loadingProgress = 100;
@@ -619,8 +627,14 @@ export const useBacktestStore = defineStore("backtest", {
         !backtestChanged &&
         this.displayIndex !== (this.view?.index ?? -1);
       if (backtestChanged) this.finishCompleted = false;
-      if (isCompletedFinish(update.finish_progress, update.status)) {
+      const finishJustCompleted =
+        update.finish_progress?.status === "completed" &&
+        !this.finishCompleted;
+      if (finishJustCompleted) {
         this.finishCompleted = true;
+        // Stop synchronously on the Runner's terminal update, before loading
+        // any remaining chart data for this cursor.
+        this.stopAnimationAt(update.status.index);
       } else if (
         update.finish_progress !== null &&
         update.finish_progress.status !== "completed"
@@ -644,7 +658,7 @@ export const useBacktestStore = defineStore("backtest", {
             update.status,
             engineState,
             data,
-            isCompletedFinish(update.finish_progress, update.status),
+            isCompletedFinish(update.finish_progress),
           );
           this.pendingNavigation = null;
           return;
@@ -777,6 +791,7 @@ export const useBacktestStore = defineStore("backtest", {
         this.engineState = engineState;
         if (hasPendingNavigation) this.setAnimationPaused(false);
         if (
+          !finishJustCompleted &&
           !animationAlreadyTargetsThisCursor &&
           !wasBrowsingFinishedResults
         ) {
@@ -1025,13 +1040,8 @@ function isCompletedFinish(
   progress:
     | EngineSnapshotResponse["finish_progress"]
     | MasterUpdate["finish_progress"],
-  view: MasterView,
 ): boolean {
-  return (
-    progress?.status === "completed" &&
-    view.index === view.size - 1 &&
-    progress.processed_index === view.index
-  );
+  return progress?.status === "completed";
 }
 
 interface IndicatorPointsMerge {

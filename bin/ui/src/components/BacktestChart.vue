@@ -133,6 +133,7 @@ const chartUnsubscribers = new Map<ChartEngine, () => void>();
 const timeByCompletedIndex = new Map<number, number>();
 let windowBars: OhlcvBar[] = [];
 let lastRenderedCursor = Number.NEGATIVE_INFINITY;
+let lastRenderedFinishCompleted = false;
 let chartDataSource: AggregatedOhlcvBar[] | null = null;
 let nextSourceIndex = 0;
 let indicatorBarSource: AggregatedOhlcvBar[] | null = null;
@@ -498,10 +499,16 @@ function flushChartDataUpdate(): void {
     chartDataSource !== null &&
     source !== chartDataSource &&
     isAppendOnlyExtension(chartDataSource, source);
+  // The Runner can finish before the final chart page has loaded. Rebuild
+  // when that source arrives instead of replaying its bars frame by frame.
+  const finishNeedsRebuild =
+    store.finishCompleted &&
+    (!lastRenderedFinishCompleted || source !== chartDataSource);
   const rebuild =
     (chartDataSource !== source && !sourceWasExtended) ||
     cursor < lastRenderedCursor ||
-    lastRenderedCursor === Number.NEGATIVE_INFINITY;
+    lastRenderedCursor === Number.NEGATIVE_INFINITY ||
+    finishNeedsRebuild;
 
   if (rebuild) {
     const completedFormingIndex = completedFormingBarIndex(
@@ -573,6 +580,7 @@ function flushChartDataUpdate(): void {
 
   chartDataSource = source;
   lastRenderedCursor = cursor;
+  lastRenderedFinishCompleted = store.finishCompleted;
 }
 
 function getFormingBar(cursor: number): OhlcvBar | null {
@@ -1181,7 +1189,7 @@ watch(
 );
 
 watch(
-  () => chartCursor.value,
+  [() => chartCursor.value, () => store.finishCompleted],
   () => {
     if (!chartEnabled.value) return;
     scheduleChartDataUpdate();
