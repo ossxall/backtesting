@@ -2,6 +2,9 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::{fs, path::Path};
 
+const OPENCODE_CHAT_ENDPOINT: &str = "https://opencode.ai/inference/openai/v1/chat/completions";
+const OPENCODE_CHAT_MODEL: &str = "deepseek-v4.1-flash-free";
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -125,9 +128,25 @@ pub struct DevelopmentProfile {
     pub provider: String,
     pub remote_generation_enabled: bool,
     pub use_synthetic_or_non_sensitive_data: bool,
-    pub openrouter: OpenRouterConfig,
     #[serde(default)]
-    pub fallback: Option<FallbackProviderConfig>,
+    pub opencode: Option<OpenCodeConfig>,
+    // Kept only so existing configuration files can migrate on load.
+    #[serde(default)]
+    pub openrouter: Option<OpenRouterConfig>,
+    #[serde(default)]
+    #[serde(rename = "fallback")]
+    pub legacy_fallback: Option<LegacyFallbackProviderConfig>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenCodeConfig {
+    pub endpoint: String,
+    pub model: String,
+    pub api_key_env: String,
+    pub timeout_seconds: u64,
+    pub max_context_tokens: u32,
+    pub max_output_tokens: u32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -145,7 +164,7 @@ pub struct OpenRouterConfig {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FallbackProviderConfig {
+pub struct LegacyFallbackProviderConfig {
     pub provider: String,
     pub endpoint: String,
     pub model: String,
@@ -169,67 +188,85 @@ pub struct ChatProvider {
 }
 
 impl DevelopmentProfile {
-    /// Return configured chat providers with credentials, preserving primary/fallback order.
+    /// Return only the chat provider selected by this profile.
     /// API keys are deliberately excluded from `Debug` output and never loaded from TOML.
     pub fn chat_providers(&self) -> Vec<ChatProvider> {
-        let mut providers = Vec::with_capacity(2);
-        if let Ok(api_key) = std::env::var(&self.openrouter.api_key_env)
-            && !api_key.trim().is_empty()
-        {
-            providers.push(ChatProvider {
-                provider_id: "openrouter",
-                endpoint: self.openrouter.endpoint.clone(),
-                model: self.openrouter.model.clone(),
-                api_key,
-                timeout_seconds: self.openrouter.timeout_seconds,
-                max_context_tokens: self.openrouter.max_context_tokens,
-                max_output_tokens: self.openrouter.max_output_tokens,
-                http_referer: Some(self.openrouter.http_referer.clone()),
-                x_title: Some(self.openrouter.x_title.clone()),
-            });
+        let provider = match self.provider.as_str() {
+            "openrouter" => self.openrouter.as_ref().map(|config| {
+                (
+                    "openrouter",
+                    &config.endpoint,
+                    &config.model,
+                    &config.api_key_env,
+                    config.timeout_seconds,
+                    config.max_context_tokens,
+                    config.max_output_tokens,
+                    Some(&config.http_referer),
+                    Some(&config.x_title),
+                )
+            }),
+            "opencode" => self.opencode.as_ref().map(|config| {
+                (
+                    "opencode",
+                    &config.endpoint,
+                    &config.model,
+                    &config.api_key_env,
+                    config.timeout_seconds,
+                    config.max_context_tokens,
+                    config.max_output_tokens,
+                    None,
+                    None,
+                )
+            }),
+            _ => None,
+        };
+        let Some((
+            provider_id,
+            endpoint,
+            model,
+            api_key_env,
+            timeout,
+            context,
+            output,
+            referer,
+            title,
+        )) = provider
+        else {
+            return Vec::new();
+        };
+        let Ok(api_key) = std::env::var(api_key_env) else {
+            return Vec::new();
+        };
+        if api_key.trim().is_empty() {
+            return Vec::new();
         }
-
-        if let Some(fallback) = &self.fallback
-            && let Ok(api_key) = std::env::var(&fallback.api_key_env)
-            && !api_key.trim().is_empty()
-        {
-            providers.push(ChatProvider {
-                provider_id: "opencode",
-                endpoint: fallback.endpoint.clone(),
-                model: fallback.model.clone(),
-                api_key,
-                timeout_seconds: fallback.timeout_seconds,
-                max_context_tokens: fallback.max_context_tokens,
-                max_output_tokens: fallback.max_output_tokens,
-                http_referer: None,
-                x_title: None,
-            });
-        }
-        if !providers.is_empty() {
-            let max_context_tokens = providers
-                .iter()
-                .map(|provider| provider.max_context_tokens)
-                .min()
-                .unwrap_or_default();
-            let max_output_tokens = providers
-                .iter()
-                .map(|provider| provider.max_output_tokens)
-                .min()
-                .unwrap_or_default();
-            for provider in &mut providers {
-                provider.max_context_tokens = max_context_tokens;
-                provider.max_output_tokens = max_output_tokens;
-            }
-        }
-        providers
+        vec![ChatProvider {
+            provider_id,
+            endpoint: endpoint.clone(),
+            model: model.clone(),
+            api_key,
+            timeout_seconds: timeout,
+            max_context_tokens: context,
+            max_output_tokens: output,
+            http_referer: referer.cloned(),
+            x_title: title.cloned(),
+        }]
     }
 
     pub fn configured_chat_providers(&self) -> Vec<(&'static str, &str)> {
-        let mut providers = vec![("openrouter", self.openrouter.model.as_str())];
-        if let Some(fallback) = &self.fallback {
-            providers.push(("opencode", fallback.model.as_str()));
+        match self.provider.as_str() {
+            "openrouter" => self
+                .openrouter
+                .as_ref()
+                .map(|provider| vec![("openrouter", provider.model.as_str())])
+                .unwrap_or_default(),
+            "opencode" => self
+                .opencode
+                .as_ref()
+                .map(|provider| vec![("opencode", provider.model.as_str())])
+                .unwrap_or_default(),
+            _ => Vec::new(),
         }
-        providers
     }
 }
 
@@ -272,16 +309,19 @@ impl Config {
             .with_context(|| format!("could not read config {}", path.display()))?;
         let mut config: Self = toml::from_str(&contents)
             .with_context(|| format!("invalid TOML config {}", path.display()))?;
-        if let Ok(model) = std::env::var("OPENROUTER_MODEL") {
-            if !model.trim().is_empty() {
-                config.profiles.development.openrouter.model = model;
+        if let Some(openrouter) = config.profiles.development.openrouter.as_mut() {
+            if let Ok(model) = std::env::var("OPENROUTER_MODEL")
+                && !model.trim().is_empty()
+            {
+                openrouter.model = model;
+            }
+            if let Ok(timeout) = std::env::var("OPENROUTER_TIMEOUT") {
+                openrouter.timeout_seconds = timeout
+                    .parse()
+                    .context("OPENROUTER_TIMEOUT must be an integer number of seconds")?;
             }
         }
-        if let Ok(timeout) = std::env::var("OPENROUTER_TIMEOUT") {
-            config.profiles.development.openrouter.timeout_seconds = timeout
-                .parse()
-                .context("OPENROUTER_TIMEOUT must be an integer number of seconds")?;
-        }
+        migrate_legacy_chat_provider_config(&mut config.profiles.development);
         migrate_legacy_embedding_config(&mut config.memory);
         config.validate()?;
         Ok(config)
@@ -413,51 +453,83 @@ impl Config {
             1_048_576,
             "max_provider_response_bytes",
         )?;
-        in_range(
-            self.profiles.development.openrouter.max_context_tokens,
-            1024,
-            32_000,
-            "max_context_tokens",
-        )?;
-        in_range(
-            self.profiles.development.openrouter.max_output_tokens,
-            256,
-            8192,
-            "max_output_tokens",
-        )?;
-        in_range(
-            self.profiles.development.openrouter.timeout_seconds,
-            10,
-            180,
-            "provider_timeout_seconds",
-        )?;
-        if let Some(fallback) = &self.profiles.development.fallback {
+        let development = &self.profiles.development;
+        if development.provider != "openrouter" && development.provider != "opencode" {
+            bail!("development.provider must be openrouter or opencode");
+        }
+        if development
+            .legacy_fallback
+            .as_ref()
+            .is_some_and(|legacy| legacy.provider != "opencode")
+        {
+            bail!("legacy fallback configuration is only valid for OpenCode migration");
+        }
+        if self.profiles.production_mock.provider != "company_api_mock" {
+            bail!("provider does not match the selected deployment profile contract");
+        }
+        if let Some(openrouter) = &development.openrouter {
             in_range(
-                fallback.max_context_tokens,
+                openrouter.max_context_tokens,
                 1024,
                 32_000,
-                "fallback.max_context_tokens",
+                "openrouter.max_context_tokens",
             )?;
             in_range(
-                fallback.max_output_tokens,
+                openrouter.max_output_tokens,
                 256,
                 8192,
-                "fallback.max_output_tokens",
+                "openrouter.max_output_tokens",
             )?;
             in_range(
-                fallback.timeout_seconds,
+                openrouter.timeout_seconds,
                 10,
                 180,
-                "fallback.timeout_seconds",
+                "openrouter.timeout_seconds",
             )?;
-            if fallback.provider != "opencode"
-                || fallback.endpoint != "https://opencode.ai/inference/openai/v1/chat/completions"
-                || fallback.api_key_env != "OPENCODE_API_KEY"
-                || fallback.model.trim().is_empty()
-                || fallback.model.len() > 256
+            if openrouter.endpoint != "https://openrouter.ai/api/v1/chat/completions"
+                || openrouter.api_key_env != "OPENROUTER_API_KEY"
+                || openrouter.model.trim().is_empty()
+                || openrouter.model.len() > 256
+                || openrouter.http_referer != "http://localhost"
+                || openrouter.x_title != "Backtesting agent test"
             {
-                bail!("fallback provider does not match the OpenCode inference contract");
+                bail!("OpenRouter configuration does not match its development API contract");
             }
+        }
+        if let Some(opencode) = &development.opencode {
+            in_range(
+                opencode.max_context_tokens,
+                1024,
+                32_000,
+                "opencode.max_context_tokens",
+            )?;
+            in_range(
+                opencode.max_output_tokens,
+                256,
+                8192,
+                "opencode.max_output_tokens",
+            )?;
+            in_range(
+                opencode.timeout_seconds,
+                10,
+                180,
+                "opencode.timeout_seconds",
+            )?;
+            if opencode.endpoint != OPENCODE_CHAT_ENDPOINT
+                || opencode.model != OPENCODE_CHAT_MODEL
+                || opencode.api_key_env != "OPENCODE_API_KEY"
+            {
+                bail!("OpenCode configuration must use DeepSeek with OPENCODE_API_KEY");
+            }
+        }
+        match development.provider.as_str() {
+            "openrouter" if development.openrouter.is_none() => {
+                bail!("OpenRouter must be configured when selected")
+            }
+            "opencode" if development.opencode.is_none() => {
+                bail!("OpenCode must be configured when selected")
+            }
+            _ => {}
         }
         in_range(
             self.master.timeout_seconds,
@@ -465,11 +537,6 @@ impl Config {
             120,
             "master.timeout_seconds",
         )?;
-        if self.profiles.development.provider != "openrouter"
-            || self.profiles.production_mock.provider != "company_api_mock"
-        {
-            bail!("provider does not match the selected deployment profile contract");
-        }
         if self.profiles.production_mock.network_enabled
             || self.profiles.production_mock.remote_generation_enabled
         {
@@ -514,21 +581,6 @@ impl Config {
         }
         validate_local_url(&self.engine.base_url, "engine.base_url")?;
         validate_local_url(&self.master.base_url, "master.base_url")?;
-        if self.profiles.development.openrouter.endpoint
-            != "https://openrouter.ai/api/v1/chat/completions"
-        {
-            bail!("OpenRouter endpoint must match the versioned development API endpoint");
-        }
-        if self.profiles.development.openrouter.api_key_env != "OPENROUTER_API_KEY" {
-            bail!("development credentials must come from OPENROUTER_API_KEY");
-        }
-        if self.profiles.development.openrouter.model.trim().is_empty()
-            || self.profiles.development.openrouter.model.len() > 256
-            || self.profiles.development.openrouter.http_referer != "http://localhost"
-            || self.profiles.development.openrouter.x_title != "Backtesting agent test"
-        {
-            bail!("OpenRouter model or reference headers do not match the development contract");
-        }
         if origin.path() != "/"
             || origin.query().is_some()
             || origin.fragment().is_some()
@@ -539,6 +591,38 @@ impl Config {
         }
         Ok(())
     }
+}
+
+fn migrate_legacy_chat_provider_config(profile: &mut DevelopmentProfile) {
+    if profile.opencode.is_some() {
+        return;
+    }
+
+    let legacy_fallback = profile.legacy_fallback.as_ref();
+    let legacy_primary = profile.openrouter.as_ref();
+    profile.opencode = Some(OpenCodeConfig {
+        endpoint: legacy_fallback
+            .map(|config| config.endpoint.clone())
+            .unwrap_or_else(|| OPENCODE_CHAT_ENDPOINT.to_owned()),
+        model: legacy_fallback
+            .map(|config| config.model.clone())
+            .unwrap_or_else(|| OPENCODE_CHAT_MODEL.to_owned()),
+        api_key_env: legacy_fallback
+            .map(|config| config.api_key_env.clone())
+            .unwrap_or_else(|| "OPENCODE_API_KEY".to_owned()),
+        timeout_seconds: legacy_fallback
+            .map(|config| config.timeout_seconds)
+            .or_else(|| legacy_primary.map(|config| config.timeout_seconds))
+            .unwrap_or(120),
+        max_context_tokens: legacy_fallback
+            .map(|config| config.max_context_tokens)
+            .or_else(|| legacy_primary.map(|config| config.max_context_tokens))
+            .unwrap_or(16_000),
+        max_output_tokens: legacy_fallback
+            .map(|config| config.max_output_tokens)
+            .or_else(|| legacy_primary.map(|config| config.max_output_tokens))
+            .unwrap_or(4096),
+    });
 }
 
 fn migrate_legacy_embedding_config(memory: &mut MemoryConfig) {
@@ -585,12 +669,24 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
         let config = Config::load(&path);
         assert!(config.is_ok(), "{config:?}");
-        let config = config.unwrap();
+        let mut config = config.unwrap();
         assert_eq!(config.agent.proposal_ttl_seconds, 86_400);
         assert_eq!(config.agent.approval_ttl_seconds, 600);
-        let fallback = config.profiles.development.fallback.unwrap();
-        assert_eq!(fallback.provider, "opencode");
-        assert_eq!(fallback.model, "deepseek-v4.1-flash-free");
+        assert_eq!(config.profiles.development.provider, "opencode");
+        assert_eq!(
+            config.profiles.development.opencode.as_ref().unwrap().model,
+            "deepseek-v4.1-flash-free"
+        );
+        assert!(config.profiles.development.openrouter.is_some());
+        assert_eq!(
+            config.profiles.development.configured_chat_providers(),
+            vec![("opencode", "deepseek-v4.1-flash-free")]
+        );
+        config.profiles.development.provider = "openrouter".to_owned();
+        assert_eq!(
+            config.profiles.development.configured_chat_providers(),
+            vec![("openrouter", "deepseek/deepseek-v4.1-flash-1214")]
+        );
         assert_eq!(config.memory.embedding_model_id, "qwen3-embedding-8b");
         assert_eq!(config.memory.embedding_api_key_env, "OPENCODE_API_KEY");
     }
@@ -613,21 +709,44 @@ mod tests {
     }
 
     #[test]
-    fn legacy_config_without_chat_fallback_remains_valid() {
-        let contents = include_str!("../config.example.toml");
-        let before_fallback = contents
-            .split("[profiles.development.fallback]\n")
-            .next()
-            .unwrap();
-        let after_fallback = contents
-            .split("\n[profiles.production_mock]")
-            .nth(1)
-            .unwrap();
-        let legacy_contents =
-            format!("{before_fallback}[profiles.production_mock]{after_fallback}");
-        let config: Config = toml::from_str(&legacy_contents).unwrap();
-        assert!(config.validate().is_ok());
-        assert!(config.profiles.development.fallback.is_none());
+    fn legacy_fallback_config_migrates_without_overriding_provider_selection() {
+        let mut profile = DevelopmentProfile {
+            provider: "openrouter".to_owned(),
+            remote_generation_enabled: true,
+            use_synthetic_or_non_sensitive_data: true,
+            opencode: None,
+            openrouter: Some(OpenRouterConfig {
+                endpoint: "https://openrouter.ai/api/v1/chat/completions".to_owned(),
+                model: "primary/model".to_owned(),
+                api_key_env: "OPENROUTER_API_KEY".to_owned(),
+                timeout_seconds: 120,
+                max_context_tokens: 16_000,
+                max_output_tokens: 4096,
+                http_referer: "http://localhost".to_owned(),
+                x_title: "Backtesting agent test".to_owned(),
+            }),
+            legacy_fallback: Some(LegacyFallbackProviderConfig {
+                provider: "opencode".to_owned(),
+                endpoint: OPENCODE_CHAT_ENDPOINT.to_owned(),
+                model: OPENCODE_CHAT_MODEL.to_owned(),
+                api_key_env: "OPENCODE_API_KEY".to_owned(),
+                timeout_seconds: 120,
+                max_context_tokens: 16_000,
+                max_output_tokens: 4096,
+            }),
+        };
+
+        migrate_legacy_chat_provider_config(&mut profile);
+
+        assert_eq!(profile.provider, "openrouter");
+        assert_eq!(
+            profile.opencode.as_ref().unwrap().model,
+            OPENCODE_CHAT_MODEL
+        );
+        assert_eq!(
+            profile.configured_chat_providers(),
+            vec![("openrouter", "primary/model")]
+        );
     }
 
     #[test]

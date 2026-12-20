@@ -14,7 +14,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::{
-    chat_provider::complete_with_fallback,
+    chat_provider::complete_selected_provider,
     config::{ChatProvider, Config, MemoryConfig},
     embeddings::EmbeddingClient,
     store::{PersistedSession, Store},
@@ -693,7 +693,7 @@ async fn analyze_sessions(
             MEMORY_ANALYSIS_RETRIES + 1
         );
         let request = serde_json::to_value(&request)?;
-        let response = complete_with_fallback(
+        let response = complete_selected_provider(
             providers,
             &request,
             max_response_bytes,

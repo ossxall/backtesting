@@ -596,15 +596,20 @@ async fn run_generation(
     let memories = memory_agent
         .retrieve(&config.memory, &request.message)
         .await;
-    // Resolve credentials only after the request, source snapshot, and secret
-    // checks have passed. Available providers retain primary/fallback order.
+    // Resolve the selected provider credential only after the request, source
+    // snapshot, and secret checks have passed.
     let providers = config.profiles.development.chat_providers();
     let Some(primary_provider) = providers.first() else {
+        let credential = if config.profiles.development.provider == "opencode" {
+            "OPENCODE_API_KEY"
+        } else {
+            "OPENROUTER_API_KEY"
+        };
         return Ok(WorkflowOutcome::failed(
             "provider_not_configured",
             localize(
                 &request.locale,
-                "No remote generation provider is configured; set OPENROUTER_API_KEY or OPENCODE_API_KEY.",
+                &format!("The selected chat provider is not configured; set {credential}."),
             ),
             false,
         ));

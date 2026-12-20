@@ -15,7 +15,7 @@ use std::{
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::{
-    chat_provider::complete_with_fallback,
+    chat_provider::complete_selected_provider,
     config::{ChatProvider, Config},
     knowledge,
     store::Store,
@@ -365,7 +365,7 @@ async fn send_analysis_request(
     max_response_bytes: usize,
 ) -> Result<CompletionsResponse> {
     let request = serde_json::to_value(request)?;
-    let response = complete_with_fallback(
+    let response = complete_selected_provider(
         providers,
         &request,
         max_response_bytes.min(MAX_ANALYSIS_RESPONSE_BYTES),

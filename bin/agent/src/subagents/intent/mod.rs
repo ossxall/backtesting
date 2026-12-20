@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tokio::task::JoinSet;
 
 use crate::{
-    chat_provider::complete_with_fallback,
+    chat_provider::complete_selected_provider,
     config::{ChatProvider, Config},
     provider::ProviderError,
     tools::{
@@ -197,7 +197,7 @@ async fn interpret_playback_intent(
             false,
         )
     })?;
-    let response = complete_with_fallback(
+    let response = complete_selected_provider(
         providers,
         &request,
         max_response_bytes,

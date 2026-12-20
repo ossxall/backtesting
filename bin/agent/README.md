@@ -26,12 +26,12 @@ The launcher creates `bin/agent/config.toml` from the example when needed,
 generates a temporary session token, and starts the Rust agent. It keeps the
 token in a private runtime directory while running; Vite's `/agent` proxy reads
 it automatically when forwarding requests, so no manual token copying is needed.
-Start the UI separately as usual. Export `OPENROUTER_API_KEY` for the primary
-chat provider and `OPENCODE_API_KEY` for the configured OpenCode fallback. The
-launcher never prompts for keys. If both are present, OpenRouter is tried first;
-OpenCode is used when OpenRouter returns a transient failure. If only the
-OpenCode key is present, chat requests use it directly. Remote requests are sent
-without a per-request confirmation.
+Start the UI separately as usual. `profiles.development.provider` selects the
+single chat provider: the checked-in configuration selects OpenCode and requires
+`OPENCODE_API_KEY`; choose `openrouter` in `config.toml` to use OpenRouter and
+`OPENROUTER_API_KEY` instead. Both providers remain configurable, but there is
+no automatic failover between them. The launcher never prompts for keys.
+Remote requests are sent without a per-request confirmation.
 
 Open `http://localhost:5173`. The configured `allowed_ui_origin` must exactly
 match the UI origin. The runtime token is private to the local user and removed
@@ -43,8 +43,8 @@ context. If validation fails, repair attempts also send the generated
 candidate and Engine diagnostics. Relevant memories may also be sent during
 code generation. When automatic memory learning is enabled, session
 transcripts are separately analyzed by the memory subagent and sent to the
-configured provider in bounded excerpts. Playback intent fallback sends only the
-user message. Code generation and playback fallback do not send market
+selected provider in bounded excerpts. Playback intent classification sends
+only the user message. Code generation and playback classification do not send market
 data or backtest results. The UI warns that memory analysis may share bounded
 conversation excerpts; the provider is set by the agent deployment.
 The Engine architecture subagent periodically checks the hash of
@@ -59,16 +59,15 @@ is refreshed if the Engine source revision changed, and retrieval excludes
 Engine fragments indexed from any other revision. Regenerate the Repomix after
 editing Engine source; until it matches, generation proceeds without its summary.
 Chat-provider transport failures and non-success HTTP statuses are logged to
-stderr without request or response contents. A retryable OpenRouter failure
-(timeout, connection failure, HTTP 402/429, or 5xx) triggers the OpenCode fallback;
-other HTTP errors do not. Requests share a pacing schedule per provider
+stderr without request or response contents. The selected provider is used
+directly; failures do not switch providers. Requests share a pacing schedule per provider
 (including OpenCode chat and embeddings), and HTTP 429 responses defer that
 provider's next request according to `Retry-After` when supplied. Automatic Engine
 repair is capped at three retries with increasing delays. Semantic-memory
 reindexing processes at most one 32-memory batch per retrieval, and automatic
 session analysis has a one-minute cooldown so new interactions are coalesced.
-Chat completions use `openrouter-rs` typed request/response models with a shared
-OpenAI-compatible transport. Code generation uses the active provider's
+Chat completions use typed OpenAI-compatible request/response models. Code
+generation uses the selected provider's
 configured `max_output_tokens` value as its
 reasoning-token limit and allows an equal additional completion budget for the
 answer. Playback classification uses a smaller, separately bounded budget.
@@ -106,7 +105,7 @@ separately so unchanged sessions are not repeatedly sent.
 Relevant memories are also included in remote code-generation prompts and,
 when enabled, are sent to OpenCode for embeddings. Code generation, playback
 classification, memory session analysis, and Engine architecture analysis use
-the configured OpenRouter → OpenCode chat-provider chain. Therefore these
+the provider selected in `profiles.development.provider`. Therefore these
 features may send non-sensitive conversation content, source excerpts, and
 memory titles/content to whichever provider handles the request; do not save or
 discuss sensitive information while they are enabled. The example configuration
@@ -144,12 +143,12 @@ warning-only mode as meeting the memory acceptance criterion.
 
 ## Profiles and current scope
 
-- `development` uses the configured OpenRouter endpoint/model with
-  `deepseek-v4.1-flash-free` at OpenCode's OpenAI-compatible inference endpoint
-  as its fallback. It runs on transient failures, or directly when
-  `OPENROUTER_API_KEY` is absent and `OPENCODE_API_KEY` is present. The provider
-  and model settings are in `config.toml`; credentials stay in environment
-  variables.
+- `development` uses exactly one chat provider, selected by
+  `profiles.development.provider` in `config.toml`. The checked-in selection is
+  OpenCode with `deepseek-v4.1-flash-free`; OpenRouter remains available as an
+  alternative by selecting `openrouter`. There is no automatic failover.
+  Chat credentials stay in environment variables. Embeddings always use
+  OpenCode with `qwen3-embedding-8b`.
 - `production_mock` performs no network calls and does not provide real
   generation. Its versioned fixtures are used by local contract tests only.
 - The service can propose indicator and strategy changes, interpret playback

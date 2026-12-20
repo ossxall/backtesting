@@ -51,7 +51,7 @@ log_full_prompts = false
 log_full_responses = false
 
 [profiles.development]
-provider = "openrouter"
+provider = "opencode"
 remote_generation_enabled = true
 use_synthetic_or_non_sensitive_data = true
 
@@ -65,8 +65,7 @@ max_output_tokens = 4096
 http_referer = "http://localhost"
 x_title = "Backtesting agent test"
 
-[profiles.development.fallback]
-provider = "opencode"
+[profiles.development.opencode]
 endpoint = "https://opencode.ai/inference/openai/v1/chat/completions"
 model = "deepseek-v4.1-flash-free"
 api_key_env = "OPENCODE_API_KEY"

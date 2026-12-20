@@ -280,10 +280,10 @@ async fn create_operation(
             .map(|(_, model)| *model)
             .collect::<Vec<_>>()
             .join("->");
-        let contract = if configured.len() > 1 {
-            "openai-compatible.chat-completions.fallback.v1"
-        } else {
-            "openrouter.chat-completions.v1"
+        let contract = match provider_id.as_str() {
+            "opencode" => "opencode.chat-completions.v1",
+            "openrouter" => "openrouter.chat-completions.v1",
+            _ => "openai-compatible.chat-completions.v1",
         };
         (provider_id, model_id, contract)
     } else {

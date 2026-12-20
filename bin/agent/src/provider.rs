@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
-    chat_provider::complete_with_fallback,
+    chat_provider::complete_selected_provider,
     config::ChatProvider,
     utils::{log_openrouter_failure, sha256_hex},
     workflow::{ConversationMessage, ConversationRole},
@@ -547,7 +547,7 @@ async fn request_indicator_completion(
             false,
         )
     })?;
-    let response = complete_with_fallback(
+    let response = complete_selected_provider(
         providers,
         &request,
         max_response_bytes,
