@@ -2771,8 +2771,8 @@ watch(tradesOpen, (open) => {
             content: 'backtest-report-modal border border-border bg-background max-w-5xl',
             header: 'min-h-0 gap-fib-4 border-b border-border px-fib-5 py-fib-4 sm:px-fib-5',
             wrapper: 'min-w-0 flex-1',
-            title: 'w-full text-sm',
-            description: 'mt-fib-1 text-xs',
+            title: 'w-full text-body',
+            description: 'mt-fib-1 text-small',
             close: 'top-2 end-2',
             body: 'space-y-fib-5',
           }"

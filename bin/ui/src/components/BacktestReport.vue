@@ -476,9 +476,10 @@ function formatDate(timestamp: number): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-5);
   color: var(--color-muted);
   font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 
 .report-context {
@@ -488,17 +489,19 @@ function formatDate(timestamp: number): string {
 .report-metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: var(--space-4);
+  gap: var(--space-5);
 }
 
 .report-metrics p {
-  margin: 0 0 var(--space-3);
+  margin: 0 0 var(--space-4);
   color: var(--color-muted);
   font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 
 .report-metrics strong {
   font-size: var(--text-body);
+  font-weight: var(--text-subtitle--font-weight);
   line-height: var(--text-body--line-height);
   font-variant-numeric: tabular-nums;
 }
@@ -514,7 +517,7 @@ function formatDate(timestamp: number): string {
 .report-position {
   flex-wrap: wrap;
   justify-content: flex-start;
-  padding: var(--space-4);
+  padding: var(--space-5);
   border: 1px solid var(--color-border);
   border-radius: 0.5rem;
   color: var(--color-text);
@@ -527,11 +530,11 @@ function formatDate(timestamp: number): string {
 .report-trades-pagination {
   display: flex;
   justify-content: flex-end;
-  margin-top: var(--space-4);
+  margin-top: var(--space-5);
 }
 
 .report-section-heading {
-  margin-bottom: var(--space-4);
+  margin-bottom: var(--space-5);
 }
 
 .report-section-heading h3 {
