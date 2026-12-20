@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { TableColumn } from "@nuxt/ui";
 import { computed, ref, watch } from "vue";
+import { Triangle } from "@lucide/vue";
 import type {
   ExecutionIntent,
   MasterView,
@@ -327,27 +328,61 @@ function formatDate(timestamp: number): string {
     </div>
 
     <template v-if="reportMetrics">
-      <div
-        v-for="position in positions"
-        :key="position.side"
-        class="report-position"
-      >
-        <span>
-          Open {{ position.side }} ·
-          {{ quantityFormatter.format(position.quantity) }}
-          {{ report.status.symbol }}
-        </span>
-        <span>
-          {{ position.lotCount }} {{ position.lotCount === 1 ? "entry" : "entries" }}
-          · Avg. entry: {{ formatNumber(position.entryPrice) }} USDT
-        </span>
-        <span v-if="position.stopLossPrices.length > 0">
-          Stop-loss:
-          {{ position.stopLossPrices.map(formatNumber).join(" · ") }} USDT
-        </span>
-        <span v-if="currentPrice !== null">
-          Cursor price: {{ formatNumber(currentPrice) }} USDT
-        </span>
+      <div class="report-position-bar" role="group" aria-label="Position status">
+        <UBadge
+          v-if="positions.length === 0"
+          color="neutral"
+          variant="subtle"
+          size="sm"
+        >
+          No active trade
+        </UBadge>
+        <div
+          v-for="position in positions"
+          :key="position.side"
+          class="report-position"
+        >
+          <Triangle
+            :size="16"
+            :class="
+              position.side === 'long'
+                ? 'report-positive'
+                : 'report-negative'
+            "
+            fill="currentColor"
+            aria-hidden="true"
+          />
+          <span
+            class="report-position-detail report-position-identity"
+            :title="`Open ${position.side} · ${quantityFormatter.format(position.quantity)} ${report.status.symbol}`"
+          >
+            Open {{ position.side }} ·
+            {{ quantityFormatter.format(position.quantity) }}
+            {{ report.status.symbol }}
+          </span>
+          <span
+            class="report-position-detail report-position-entry"
+            :title="`${position.lotCount} ${position.lotCount === 1 ? 'entry' : 'entries'} · Avg. entry: ${formatNumber(position.entryPrice)} USDT`"
+          >
+            {{ position.lotCount }} {{ position.lotCount === 1 ? "entry" : "entries" }}
+            · Avg. entry: {{ formatNumber(position.entryPrice) }} USDT
+          </span>
+          <span
+            v-if="position.stopLossPrices.length > 0"
+            class="report-position-detail report-position-stop"
+            :title="`Stop-loss: ${position.stopLossPrices.map(formatNumber).join(' · ')} USDT`"
+          >
+            Stop-loss:
+            {{ position.stopLossPrices.map(formatNumber).join(" · ") }} USDT
+          </span>
+          <span
+            v-if="currentPrice !== null"
+            class="report-position-detail report-position-cursor"
+            :title="`Cursor price: ${formatNumber(currentPrice)} USDT`"
+          >
+            Cursor price: {{ formatNumber(currentPrice) }} USDT
+          </span>
+        </div>
       </div>
     </template>
 
@@ -356,7 +391,12 @@ function formatDate(timestamp: number): string {
       aria-labelledby="report-executions-heading"
     >
       <div class="report-section-heading">
-        <h3 id="report-executions-heading">Executions</h3>
+        <h3
+          id="report-executions-heading"
+          class="report-executions-heading"
+        >
+          Executions
+        </h3>
         <span>{{ executionRangeLabel }}</span>
       </div>
       <UTable
@@ -437,12 +477,50 @@ function formatDate(timestamp: number): string {
 }
 
 .report-position {
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  padding: var(--space-5);
+  display: flex;
+  height: 100%;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--space-3);
+  overflow: hidden;
+  padding: var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: 0.5rem;
   color: var(--color-text);
+}
+
+.report-position-bar {
+  display: flex;
+  height: 3.5rem;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-3);
+  overflow: hidden;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+}
+
+.report-position-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.report-position-identity {
+  flex: 0 1 14rem;
+}
+
+.report-position-entry {
+  flex: 0 1 15rem;
+}
+
+.report-position-stop,
+.report-position-cursor {
+  flex: 0 1 13rem;
 }
 
 .report-executions {
@@ -466,6 +544,13 @@ function formatDate(timestamp: number): string {
   font-weight: var(--text-title--font-weight);
   letter-spacing: var(--text-title--letter-spacing);
   line-height: var(--text-title--line-height);
+}
+
+.report-section-heading .report-executions-heading {
+  font-size: var(--text-subtitle);
+  font-weight: var(--text-subtitle--font-weight);
+  letter-spacing: var(--text-subtitle--letter-spacing);
+  line-height: var(--text-subtitle--line-height);
 }
 
 .report-executions :deep(table) {
