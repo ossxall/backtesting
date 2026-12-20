@@ -49,6 +49,7 @@ import {
   type AgentChatMessage,
   type AgentOperationResult,
   type AgentProposal,
+  type AgentTargetFile,
 } from "@/services/agent";
 
 type AgentMessage = AgentChatMessage;
@@ -713,6 +714,10 @@ function sendAgentMessage() {
   const text = agentInput.value.trim();
   if (!text || agentStatus.value !== "ready" || creatingAgentSession.value) return;
 
+  const choiceMessage = [...agentMessages.value]
+    .reverse()
+    .find((message) => message.uiPreset === "yes_no");
+  if (choiceMessage) choiceMessage.uiPreset = undefined;
   rememberAgentMessage(text);
   agentInput.value = "";
   addAgentMessage("user", text);
@@ -721,7 +726,7 @@ function sendAgentMessage() {
     void handleProposalReply(text);
     return;
   }
-  void startAgentOperation(text);
+  void startAgentOperation(text, undefined, choiceMessage?.targetFile);
 }
 
 function sendAgentSuggestion(suggestion: string) {
@@ -760,13 +765,16 @@ function stopAgentReply() {
 async function startAgentOperation(
   message: string,
   revisionCandidate?: string,
+  targetFileHint?: AgentTargetFile,
 ) {
   agentStatus.value = "submitted";
   agentStopRequested.value = false;
   agentOperationId.value = null;
   try {
     const draft = await getWorkspaceDraft();
-    const targetFile = agentTargetFile(message);
+    const targetFile =
+      (targetFileHint && workspaceFileForProposalPath(targetFileHint)) ??
+      agentTargetFile(message);
     selectFile(targetFile);
     const model = modelForFile(targetFile);
     const baseContent = model.getValue();
@@ -874,7 +882,14 @@ async function displayAgentResult(
     );
     return;
   }
-  addAgentMessage("assistant", result.message);
+  if (result.target_file) {
+    const targetFile = workspaceFileForProposalPath(result.target_file);
+    if (targetFile) selectFile(targetFile);
+  }
+  addAgentMessage("assistant", result.message, {
+    ...(result.ui_preset ? { uiPreset: result.ui_preset } : {}),
+    ...(result.target_file ? { targetFile: result.target_file } : {}),
+  });
 }
 
 function viewProposalInCode(message: AgentMessage) {
@@ -2101,6 +2116,30 @@ onUnmounted(() => {
                   @undo-proposal="undoAgentProposal"
                   @redo-proposal="redoAgentProposal"
                 />
+                <div
+                  v-if="part.type === 'text' && message.uiPreset === 'yes_no'"
+                  class="agent-quick-replies"
+                >
+                  <UButton
+                    type="button"
+                    size="xs"
+                    color="primary"
+                    :disabled="agentStatus !== 'ready'"
+                    @click="sendAgentSuggestion('YES')"
+                  >
+                    YES
+                  </UButton>
+                  <UButton
+                    type="button"
+                    size="xs"
+                    color="neutral"
+                    variant="outline"
+                    :disabled="agentStatus !== 'ready'"
+                    @click="sendAgentSuggestion('NO')"
+                  >
+                    NO
+                  </UButton>
+                </div>
               </template>
             </UChatMessages>
             <div class="agent-chat-footer">
@@ -2508,6 +2547,13 @@ onUnmounted(() => {
   border-top: 1px solid var(--color-border);
   background: color-mix(in srgb, var(--color-background) 94%, transparent);
   backdrop-filter: blur(12px);
+}
+
+.agent-quick-replies {
+  display: flex;
+  justify-content: flex-start;
+  gap: 8px;
+  margin: 8px 0 0;
 }
 
 .agent-proposal-actions {

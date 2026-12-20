@@ -741,7 +741,9 @@ mod tests {
         assert!(MEMORY_ANALYSIS_SYSTEM_PROMPT.contains("follow-up"));
         assert!(MEMORY_ANALYSIS_SYSTEM_PROMPT.contains("indicator or strategy creation"));
         assert!(MEMORY_ANALYSIS_SYSTEM_PROMPT.contains("one explicit correction is enough"));
-        assert!(MEMORY_ANALYSIS_SYSTEM_PROMPT.contains("does not mean the agent currently supports"));
+        assert!(
+            MEMORY_ANALYSIS_SYSTEM_PROMPT.contains("does not mean the agent currently supports")
+        );
     }
 
     #[test]
@@ -759,11 +761,13 @@ mod tests {
                 id: "1".to_owned(),
                 role: ConversationRole::User,
                 text: "first".to_owned(),
+                pending_accumulation: None,
             },
             ConversationMessage {
                 id: "2".to_owned(),
                 role: ConversationRole::Assistant,
                 text: "second".to_owned(),
+                pending_accumulation: None,
             },
         ];
         let bounded = bounded_messages(messages);
@@ -779,11 +783,13 @@ mod tests {
                 id: "1".to_owned(),
                 role: ConversationRole::User,
                 text: "a".repeat(MAX_HISTORICAL_MESSAGE_BYTES + 50),
+                pending_accumulation: None,
             },
             ConversationMessage {
                 id: "2".to_owned(),
                 role: ConversationRole::Assistant,
                 text: "b".repeat(MAX_HISTORICAL_MESSAGE_BYTES + 50),
+                pending_accumulation: None,
             },
         ];
         let bounded = bounded_historical_messages(messages);

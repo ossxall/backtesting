@@ -32,6 +32,16 @@ pub struct ConversationMessage {
     pub id: String,
     pub role: ConversationRole,
     pub text: String,
+    #[serde(default, skip_serializing)]
+    pub pending_accumulation: Option<PendingProposalAccumulation>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PendingProposalAccumulation {
+    pub request: String,
+    pub revision_candidate: String,
+    pub locale: String,
+    pub target_file: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -50,6 +60,9 @@ pub struct OperationRequest {
     /// Loaded by the API from the persisted session transcript, never trusted from the client.
     #[serde(skip)]
     pub conversation_history: Vec<ConversationMessage>,
+    /// Set only by the agent after resolving a persisted accumulation question.
+    #[serde(skip)]
+    pub accumulation_decision: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -108,6 +121,41 @@ pub async fn run(
                 }
             }
         };
+
+        if let Some(pending) = latest_pending_accumulation(&request.conversation_history) {
+            let Some(keep_previous) = classify_accumulation_reply(&request.message) else {
+                return Ok(accumulation_question_outcome(&pending));
+            };
+            let mut resolved_request = request.clone();
+            resolved_request.message = pending.request.clone();
+            resolved_request.locale = pending.locale.clone();
+            resolved_request.revision_candidate =
+                keep_previous.then(|| pending.revision_candidate.clone());
+            resolved_request.accumulation_decision = Some(keep_previous);
+            return run_generation(
+                &config,
+                &store,
+                &memory_agent,
+                &operation_id,
+                &resolved_request,
+                current_backtest.as_ref(),
+                &mut cancellation,
+            )
+            .await;
+        }
+
+        if request.revision_candidate.is_some() {
+            return run_generation(
+                &config,
+                &store,
+                &memory_agent,
+                &operation_id,
+                &request,
+                current_backtest.as_ref(),
+                &mut cancellation,
+            )
+            .await;
+        }
 
         store.update_stage(&operation_id, "interpret", 10)?;
         let mut intent_tasks = JoinSet::new();
@@ -457,6 +505,10 @@ async fn run_generation(
             ));
         }
     }
+    if request.revision_candidate.is_some() && request.accumulation_decision.is_none() {
+        return Ok(accumulation_confirmation_outcome(request, source_kind));
+    }
+
     let companion_indicators = if source_kind == SourceKind::Strategy {
         snapshot
             .files
@@ -582,6 +634,11 @@ async fn run_generation(
             candidate_content.clone(),
             if validation_attempt == 0 {
                 request.revision_candidate.clone()
+            } else {
+                None
+            },
+            if validation_attempt == 0 {
+                request.accumulation_decision
             } else {
                 None
             },
@@ -772,6 +829,84 @@ async fn run_generation(
     }
 }
 
+fn latest_pending_accumulation(
+    history: &[ConversationMessage],
+) -> Option<PendingProposalAccumulation> {
+    let message = history.last()?;
+    if !matches!(message.role, ConversationRole::Assistant) {
+        return None;
+    }
+    let pending = message.pending_accumulation.as_ref()?;
+    if pending.request.trim().is_empty()
+        || pending.request.len() > 16_384
+        || pending.revision_candidate.trim().is_empty()
+        || pending.revision_candidate.len() > 262_144
+        || pending.locale.len() < 2
+        || pending.locale.len() > 64
+        || !matches!(
+            pending.target_file.as_str(),
+            "indicators.ts" | "strategy.ts"
+        )
+    {
+        return None;
+    }
+    Some(pending.clone())
+}
+
+fn classify_accumulation_reply(message: &str) -> Option<bool> {
+    let normalized = message
+        .trim()
+        .to_lowercase()
+        .trim_matches(|character: char| {
+            character.is_ascii_punctuation() || matches!(character, '¿' | '¡')
+        })
+        .trim()
+        .to_owned();
+    match normalized.as_str() {
+        "yes" | "y" | "yeah" | "yep" | "sí" | "si" | "oui" | "ja" | "sim" | "да" | "はい"
+        | "是" | "نعم" => Some(true),
+        "no" | "n" | "nope" | "no thanks" | "no gracias" | "non" | "nein" | "não" | "nao"
+        | "нет" | "いいえ" | "不" | "لا" => Some(false),
+        _ => None,
+    }
+}
+
+fn accumulation_confirmation_outcome(
+    request: &OperationRequest,
+    source_kind: SourceKind,
+) -> WorkflowOutcome {
+    let pending = PendingProposalAccumulation {
+        request: request.message.clone(),
+        revision_candidate: request
+            .revision_candidate
+            .clone()
+            .expect("accumulation confirmation requires a previous candidate"),
+        locale: request.locale.clone(),
+        target_file: source_kind.path().to_owned(),
+    };
+    accumulation_question_outcome(&pending)
+}
+
+fn accumulation_question_outcome(pending: &PendingProposalAccumulation) -> WorkflowOutcome {
+    let message = if pending.locale.to_lowercase().starts_with("es") {
+        "¿Quieres conservar la propuesta anterior y acumularla con esta nueva solicitud?"
+    } else {
+        "Do you want to keep the previous proposal and combine it with this new request?"
+    };
+    WorkflowOutcome {
+        status: "completed",
+        stage: "completed",
+        result: Some(json!({
+            "kind": "message",
+            "message": message,
+            "ui_preset": "yes_no",
+            "target_file": pending.target_file,
+            "pending_accumulation": pending,
+        })),
+        error: None,
+    }
+}
+
 fn source_kind_for_snapshot(files: &[EditorFile]) -> Option<SourceKind> {
     match files {
         [file] if file.path == "indicators.ts" => Some(SourceKind::Indicator),
@@ -949,6 +1084,60 @@ mod tests {
     }
 
     #[test]
+    fn accumulation_prompt_offers_yes_no_and_preserves_agent_context() {
+        let pending = PendingProposalAccumulation {
+            request: "Añade un ADX".to_owned(),
+            revision_candidate: "export function createIndicators() { return []; }".to_owned(),
+            locale: "es".to_owned(),
+            target_file: "indicators.ts".to_owned(),
+        };
+        let outcome = accumulation_question_outcome(&pending);
+        let result = outcome.result.unwrap();
+
+        assert_eq!(outcome.status, "completed");
+        assert_eq!(result["ui_preset"], "yes_no");
+        assert_eq!(result["target_file"], "indicators.ts");
+        assert!(result["message"].as_str().unwrap().contains("conservar"));
+        assert_eq!(
+            result["pending_accumulation"]["revision_candidate"],
+            pending.revision_candidate
+        );
+    }
+
+    #[test]
+    fn accumulation_reply_requires_a_clear_yes_or_no_and_only_uses_latest_assistant_prompt() {
+        let pending = PendingProposalAccumulation {
+            request: "Add ADX".to_owned(),
+            revision_candidate: "previous source".to_owned(),
+            locale: "en".to_owned(),
+            target_file: "indicators.ts".to_owned(),
+        };
+        assert_eq!(classify_accumulation_reply("YES"), Some(true));
+        assert_eq!(classify_accumulation_reply("sí."), Some(true));
+        assert_eq!(classify_accumulation_reply("NO"), Some(false));
+        assert_eq!(classify_accumulation_reply("maybe"), None);
+
+        let assistant_prompt = ConversationMessage {
+            id: "question".to_owned(),
+            role: ConversationRole::Assistant,
+            text: "Keep it?".to_owned(),
+            pending_accumulation: Some(pending),
+        };
+        assert!(latest_pending_accumulation(std::slice::from_ref(&assistant_prompt)).is_some());
+
+        let user_followup = ConversationMessage {
+            id: "answer".to_owned(),
+            role: ConversationRole::User,
+            text: "YES".to_owned(),
+            pending_accumulation: None,
+        };
+        assert!(
+            latest_pending_accumulation(&[assistant_prompt, user_followup]).is_none(),
+            "a stale prompt must not intercept later turns"
+        );
+    }
+
+    #[test]
     fn operation_request_accepts_bounded_revision_candidate() {
         let request = OperationRequest {
             protocol_version: "1".to_owned(),
@@ -962,6 +1151,7 @@ mod tests {
             }),
             revision_candidate: Some("export function createIndicators() { return []; }".into()),
             conversation_history: Vec::new(),
+            accumulation_decision: None,
         };
         assert!(validate_request(&request, 16_384).is_ok());
 

@@ -1,5 +1,8 @@
 import type { WorkspaceDraft, WorkspaceFileId } from "@/services/workspace";
 
+export type AgentUiPreset = "yes_no";
+export type AgentTargetFile = "indicators.ts" | "strategy.ts";
+
 export type AgentProposal = {
   proposal_id: string;
   proposal_sha256: string;
@@ -26,6 +29,8 @@ export type AgentProposal = {
 export type AgentOperationResult = {
   kind: "message" | "proposal" | "playback";
   message: string;
+  ui_preset?: AgentUiPreset;
+  target_file?: AgentTargetFile;
   proposal?: AgentProposal;
   generated_code?: string;
   base_content?: string;
@@ -61,6 +66,8 @@ export type AgentChatMessage = {
   role: "user" | "assistant";
   parts: { type: "text"; text: string }[];
   operationId?: string;
+  uiPreset?: AgentUiPreset;
+  targetFile?: AgentTargetFile;
   proposal?: AgentProposal;
   proposalState?: "pending" | "approved" | "rejected";
   generatedCode?: string;
@@ -72,6 +79,8 @@ type StoredAgentMessage = {
   role: "user" | "assistant";
   text: string;
   operation_id?: string;
+  ui_preset?: AgentUiPreset;
+  target_file?: AgentTargetFile;
   proposal?: AgentProposal;
   proposal_state?: "pending" | "approved" | "rejected";
   generated_code?: string;
@@ -109,6 +118,10 @@ export async function loadCurrentAgentSession(): Promise<{
         typeof message.text !== "string" ||
         (message.operation_id !== undefined &&
           typeof message.operation_id !== "string") ||
+        (message.ui_preset !== undefined && message.ui_preset !== "yes_no") ||
+        (message.target_file !== undefined &&
+          message.target_file !== "indicators.ts" &&
+          message.target_file !== "strategy.ts") ||
         (message.proposal !== undefined && !isAgentProposal(message.proposal)) ||
         (message.proposal_state !== undefined &&
           message.proposal_state !== "pending" &&
@@ -125,11 +138,16 @@ export async function loadCurrentAgentSession(): Promise<{
   agentSessionId = response.session_id;
   return {
     sessionId: response.session_id,
-    messages: response.messages.map((message) => ({
+    messages: response.messages.map((message, index) => ({
       id: message.id,
       role: message.role,
       parts: [{ type: "text" as const, text: message.text }],
       ...(message.operation_id ? { operationId: message.operation_id } : {}),
+      ...(index === response.messages.length - 1 &&
+      message.ui_preset === "yes_no"
+        ? { uiPreset: message.ui_preset }
+        : {}),
+      ...(message.target_file ? { targetFile: message.target_file } : {}),
       ...(message.proposal ? { proposal: message.proposal } : {}),
       ...(message.proposal_state
         ? { proposalState: message.proposal_state }

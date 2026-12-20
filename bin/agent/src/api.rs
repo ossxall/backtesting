@@ -137,7 +137,7 @@ async fn create_session(State(state): State<Arc<AppState>>) -> Response {
 }
 
 async fn get_current_session(State(state): State<Arc<AppState>>) -> Response {
-    let (session_id, messages) = match state.store.current_session_transcript() {
+    let (session_id, mut messages) = match state.store.current_session_transcript() {
         Ok(Some(session)) => session,
         Ok(None) => {
             return Json(json!({
@@ -149,6 +149,7 @@ async fn get_current_session(State(state): State<Arc<AppState>>) -> Response {
         }
         Err(_) => return ApiError::internal("Could not read current chat session").into_response(),
     };
+    sanitize_session_messages(&mut messages);
     if let Err(error) = state.bind_session(&session_id) {
         return error.into_response();
     }
@@ -158,6 +159,19 @@ async fn get_current_session(State(state): State<Arc<AppState>>) -> Response {
         "messages": messages,
     }))
     .into_response()
+}
+
+fn sanitize_session_messages(messages: &mut [Value]) {
+    let last_message_index = messages.len().checked_sub(1);
+    for (index, message) in messages.iter_mut().enumerate() {
+        let Some(object) = message.as_object_mut() else {
+            continue;
+        };
+        object.remove("pending_accumulation");
+        if Some(index) != last_message_index {
+            object.remove("ui_preset");
+        }
+    }
 }
 
 async fn authenticate(
@@ -849,6 +863,34 @@ mod tests {
             Store::open(&db_path, 4_194_304, 64 * 1024 * 1024).unwrap(),
             memory_agent,
         ))
+    }
+
+    #[test]
+    fn current_session_hides_private_context_and_only_keeps_the_latest_button_preset() {
+        let mut messages = vec![
+            json!({
+                "id": "old-question",
+                "role": "assistant",
+                "ui_preset": "yes_no",
+                "pending_accumulation": {"revision_candidate": "private source"},
+            }),
+            json!({
+                "id": "latest-question",
+                "role": "assistant",
+                "ui_preset": "yes_no",
+                "pending_accumulation": {"revision_candidate": "private source"},
+            }),
+        ];
+
+        sanitize_session_messages(&mut messages);
+
+        assert!(messages[0].get("ui_preset").is_none());
+        assert!(
+            messages
+                .iter()
+                .all(|message| { message.get("pending_accumulation").is_none() })
+        );
+        assert_eq!(messages[1]["ui_preset"], "yes_no");
     }
 
     #[tokio::test]

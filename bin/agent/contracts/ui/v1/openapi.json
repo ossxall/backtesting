@@ -687,6 +687,19 @@
           },
           "text": {
             "type": "string"
+          },
+          "ui_preset": {
+            "enum": [
+              "yes_no"
+            ],
+            "description": "Load the matching quick-reply buttons only while this is the current assistant prompt."
+          },
+          "target_file": {
+            "enum": [
+              "indicators.ts",
+              "strategy.ts"
+            ],
+            "description": "Source file associated with a quick-reply prompt."
           }
         }
       },
@@ -844,6 +857,19 @@
           "message": {
             "type": "string",
             "maxLength": 16384
+          },
+          "ui_preset": {
+            "enum": [
+              "yes_no"
+            ],
+            "description": "Optional UI quick-reply preset requested by the agent."
+          },
+          "target_file": {
+            "enum": [
+              "indicators.ts",
+              "strategy.ts"
+            ],
+            "description": "Source file associated with the UI quick-reply preset."
           },
           "proposal": {
             "$ref": "#/components/schemas/Proposal"

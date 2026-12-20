@@ -476,6 +476,13 @@ impl Store {
         error: Option<&OperationErrorRow>,
         result_ttl_seconds: u64,
     ) -> Result<()> {
+        let public_result = result.map(|value| {
+            let mut value = value.clone();
+            if let Some(object) = value.as_object_mut() {
+                object.remove("pending_accumulation");
+            }
+            value
+        });
         let result_bytes = result
             .map(serde_json::to_vec)
             .transpose()?
@@ -518,7 +525,7 @@ impl Store {
             ],
         )?;
         if changed != 0
-            && let Some(value) = result
+            && let Some(value) = public_result.as_ref()
         {
             transaction.execute(
                 "INSERT INTO operation_results(operation_id, result_json, expires_at)
@@ -541,18 +548,27 @@ impl Store {
             let proposal = result
                 .filter(|value| value.get("kind").and_then(Value::as_str) == Some("proposal"))
                 .and_then(|value| value.get("proposal"));
+            let mut metadata = json!({"operation_id": operation_id});
             if let Some(proposal) = proposal {
-                let mut metadata = json!({
-                    "operation_id": operation_id,
-                    "proposal": proposal,
-                    "proposal_state": "pending",
-                });
+                metadata["proposal"] = proposal.clone();
+                metadata["proposal_state"] = json!("pending");
                 if let Some(code) = result.and_then(|value| value.get("generated_code")) {
                     metadata["generated_code"] = code.clone();
                 }
                 if let Some(base_content) = result.and_then(|value| value.get("base_content")) {
                     metadata["base_content"] = base_content.clone();
                 }
+            }
+            if let Some(value) = result.and_then(|value| value.get("ui_preset")) {
+                metadata["ui_preset"] = value.clone();
+            }
+            if let Some(value) = result.and_then(|value| value.get("target_file")) {
+                metadata["target_file"] = value.clone();
+            }
+            if let Some(value) = result.and_then(|value| value.get("pending_accumulation")) {
+                metadata["pending_accumulation"] = value.clone();
+            }
+            if metadata.as_object().is_some_and(|object| object.len() > 1) {
                 append_chat_message_with_metadata(
                     &transaction,
                     &session_id,
@@ -1656,6 +1672,71 @@ mod tests {
                 }
             ])
         );
+
+        drop(store);
+        remove_database_files(&temp);
+    }
+
+    #[test]
+    fn accumulation_context_is_session_persisted_but_not_returned_in_operation_results() {
+        let temp = std::env::temp_dir().join(format!(
+            "agent-accumulation-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let operation_id = uuid::Uuid::new_v4().to_string();
+        store.create_session(&session_id).unwrap();
+        store
+            .create_operation(
+                &operation_id,
+                &session_id,
+                &uuid::Uuid::new_v4().to_string(),
+                &"c".repeat(64),
+                unix_now() + 120,
+                "development",
+                "openrouter",
+                "test-model",
+                "openrouter.chat-completions.v1",
+                "workspace.v1",
+                "Añade un ADX.",
+            )
+            .unwrap();
+        let pending = json!({
+            "request": "Añade un ADX.",
+            "revision_candidate": "previous source",
+            "locale": "es",
+            "target_file": "indicators.ts",
+        });
+        store
+            .finish(
+                &operation_id,
+                "completed",
+                "completed",
+                Some(&json!({
+                    "kind": "message",
+                    "message": "¿Conservo la propuesta anterior?",
+                    "ui_preset": "yes_no",
+                    "target_file": "indicators.ts",
+                    "pending_accumulation": pending,
+                })),
+                None,
+                600,
+            )
+            .unwrap();
+
+        let operation = store
+            .get_operation(&session_id, &operation_id)
+            .unwrap()
+            .unwrap();
+        let public_result = operation.result.unwrap();
+        assert_eq!(public_result["ui_preset"], "yes_no");
+        assert!(public_result.get("pending_accumulation").is_none());
+
+        let (_, transcript) = store.current_session_transcript().unwrap().unwrap();
+        let question = transcript.last().unwrap();
+        assert_eq!(question["ui_preset"], "yes_no");
+        assert_eq!(question["pending_accumulation"], pending);
 
         drop(store);
         remove_database_files(&temp);
