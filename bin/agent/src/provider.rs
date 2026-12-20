@@ -198,6 +198,7 @@ pub async fn generate_source(
     let label = source_kind.label();
     let indefinite_label = source_kind.indefinite_label();
     let accumulation_guidance = accumulation_guidance(accumulation_decision);
+    let repair_instruction = validation_repair_guidance(validation_errors);
     let contract_guidance = match source_kind {
         SourceKind::Indicator => INDICATOR_CONTRACT_GUIDANCE,
         SourceKind::Strategy => {
@@ -223,9 +224,10 @@ pub async fn generate_source(
           proposal to the editor. content must be the COMPLETE \
           proposed {path} file, preserving unrelated existing code. The local Engine will \
           validate the candidate after generation; do not claim that validation has already passed. \
-          For kind=message or \
-          clarification include a localized message and omit summary/content. \
-           Only propose code when the user explicitly asks to create or modify {indefinite_label}. \
+           For kind=message or \
+           clarification include a localized message and omit summary/content. \
+           {repair_instruction} \
+            Only propose code when the user explicitly asks to create or modify {indefinite_label}. \
            {REVISION_GUIDANCE} \
            It must export {factory}() and satisfy the engine contract. Do not edit the other source \
           file, aggregator settings, files, tools, endpoints, or claim runtime validation. Avoid lookahead, \
@@ -449,6 +451,14 @@ pub async fn generate_source(
             "Provider returned an unsupported response kind",
             false,
         )),
+    }
+}
+
+fn validation_repair_guidance(validation_errors: &[String]) -> &'static str {
+    if validation_errors.is_empty() {
+        ""
+    } else {
+        "A previous candidate has Engine diagnostics. You must return kind=proposal with a corrected complete source file; do not return kind=message or kind=clarification while these repairable diagnostics remain."
     }
 }
 
@@ -1136,6 +1146,16 @@ mod tests {
         assert!(REVISION_GUIDANCE.contains("preserve the requested change and any timeframe"));
         assert!(!INDICATOR_CONTRACT_REFERENCE.contains("calculate("));
         assert!(!INDICATOR_CONTRACT_REFERENCE.contains("reset("));
+    }
+
+    #[test]
+    fn validation_diagnostics_require_a_corrected_proposal() {
+        assert!(validation_repair_guidance(&[]).is_empty());
+        let guidance =
+            validation_repair_guidance(&["TypeScript: strategy.ts(1,1): missing field".into()]);
+        assert!(guidance.contains("must return kind=proposal"));
+        assert!(guidance.contains("do not return kind=message"));
+        assert!(guidance.contains("do not return kind=message or kind=clarification"));
     }
 
     #[test]

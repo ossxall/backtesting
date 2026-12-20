@@ -20,6 +20,9 @@ use crate::{
     utils::{contains_secret_material, sha256_hex, validate_sha256},
 };
 
+const VALIDATION_REPAIR_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const NON_PROPOSAL_REPAIR_FEEDBACK: &str = "The previous repair response did not include corrected source. Return kind=proposal with the complete corrected file.";
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ConversationRole {
@@ -582,8 +585,12 @@ async fn run_generation(
     let mut candidate_content = base_content.clone();
     let mut validation_errors = Vec::new();
     let mut validation_attempt = 0usize;
+    let repair_deadline = tokio::time::Instant::now() + VALIDATION_REPAIR_TIMEOUT;
 
     loop {
+        if tokio::time::Instant::now() >= repair_deadline {
+            return Ok(validation_repair_timeout(&request.locale));
+        }
         if contains_secret_material(&candidate_content) {
             return Ok(WorkflowOutcome::failed(
                 "possible_secret_in_candidate",
@@ -649,6 +656,9 @@ async fn run_generation(
             max_context_tokens,
         );
         let generated = tokio::select! {
+            _ = tokio::time::sleep_until(repair_deadline) => {
+                return Ok(validation_repair_timeout(&request.locale));
+            }
             _ = cancellation.changed() => {
                 return Ok(WorkflowOutcome::failed(
                     "cancelled",
@@ -671,6 +681,10 @@ async fn run_generation(
             }
         };
 
+        if generated.proposal.is_none() && queue_non_proposal_repair(&mut validation_errors) {
+            validation_attempt = validation_attempt.saturating_add(1);
+            continue;
+        }
         let Some(proposal) = generated.proposal else {
             return Ok(WorkflowOutcome {
                 status: "completed",
@@ -719,6 +733,9 @@ async fn run_generation(
             (60 + validation_attempt.saturating_mul(15).min(38)) as u8,
         )?;
         let validation = tokio::select! {
+            _ = tokio::time::sleep_until(repair_deadline) => {
+                return Ok(validation_repair_timeout(&request.locale));
+            }
             _ = cancellation.changed() => {
                 return Ok(WorkflowOutcome::failed(
                     "cancelled",
@@ -828,6 +845,30 @@ async fn run_generation(
         validation_errors = validation.errors;
         validation_attempt = validation_attempt.saturating_add(1);
     }
+}
+
+fn validation_repair_timeout(locale: &str) -> WorkflowOutcome {
+    WorkflowOutcome::failed(
+        "validation_repair_timeout",
+        localize(
+            locale,
+            "The Engine validation repair loop reached its five-minute limit without a valid proposal.",
+        ),
+        true,
+    )
+}
+
+fn queue_non_proposal_repair(validation_errors: &mut Vec<String>) -> bool {
+    if validation_errors.is_empty() {
+        return false;
+    }
+    if !validation_errors
+        .iter()
+        .any(|error| error == NON_PROPOSAL_REPAIR_FEEDBACK)
+    {
+        validation_errors.push(NON_PROPOSAL_REPAIR_FEEDBACK.to_owned());
+    }
+    true
 }
 
 fn latest_pending_accumulation(
@@ -952,6 +993,9 @@ fn localize(locale: &str, english: &str) -> String {
             "The code assistant returned a proposal without candidate source." => {
                 "El asistente de código devolvió una propuesta sin código candidato.".to_owned()
             }
+            "The Engine validation repair loop reached its five-minute limit without a valid proposal." => {
+                "El ciclo de corrección de la validación del Engine alcanzó el límite de cinco minutos sin generar una propuesta válida.".to_owned()
+            }
             "The generated source exceeds the configured source size limit." => {
                 "El código generado supera el límite de tamaño configurado.".to_owned()
             }
@@ -1058,6 +1102,41 @@ mod tests {
             monaco_version: 1,
             dirty: false,
         }
+    }
+
+    #[test]
+    fn non_proposal_responses_continue_validation_repair_without_duplicate_feedback() {
+        let mut errors = Vec::new();
+        assert!(!queue_non_proposal_repair(&mut errors));
+
+        errors.push("TypeScript: strategy.ts(1,1): missing required field".to_owned());
+        assert!(queue_non_proposal_repair(&mut errors));
+        let first_length = errors.len();
+        assert!(queue_non_proposal_repair(&mut errors));
+        assert_eq!(errors.len(), first_length);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error == NON_PROPOSAL_REPAIR_FEEDBACK)
+        );
+    }
+
+    #[test]
+    fn validation_repair_timeout_is_localized_and_retryable() {
+        let outcome = validation_repair_timeout("es");
+        assert_eq!(
+            outcome.error.as_ref().unwrap().code,
+            "validation_repair_timeout"
+        );
+        assert!(
+            outcome
+                .error
+                .as_ref()
+                .unwrap()
+                .message
+                .contains("cinco minutos")
+        );
+        assert!(outcome.error.as_ref().unwrap().retryable);
     }
 
     #[test]
