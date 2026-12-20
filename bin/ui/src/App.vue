@@ -14,10 +14,13 @@ import { CalendarDate, DateFormatter } from "@internationalized/date";
 import {
   CodeXml,
   FileText,
+  Minus,
   Pause,
   Play,
+  Plus,
   StepBack,
   StepForward,
+  X,
 } from "@lucide/vue";
 import Muuri from "muuri";
 import BacktestChart from "@/components/BacktestChart.vue";
@@ -65,6 +68,14 @@ const INDICATOR_PANE_HEIGHT_PX = 180;
 const CURSOR_REPLAY_POLL_INTERVAL_MS = 300;
 const CURSOR_REPLAY_STALL_TIMEOUT_MS = 5 * 60_000;
 const REPORT_SNAPSHOT_SETTLE_MS = 120;
+const REPORT_MODAL_SIZE_CLASSES = [
+  "max-w-3xl",
+  "max-w-4xl",
+  "max-w-5xl",
+  "max-w-6xl",
+  "max-w-7xl",
+] as const;
+const DEFAULT_REPORT_MODAL_SIZE = 2;
 interface ChartSize {
   width: number;
   height: number;
@@ -81,6 +92,15 @@ const timeframeRemovalError = ref<string | null>(null);
 const aggregatorApplyBusy = ref(false);
 const workspaceReplayBusy = ref(false);
 const tradesOpen = ref(false);
+const reportModalSize = ref(DEFAULT_REPORT_MODAL_SIZE);
+const reportModalUi = computed(() => ({
+  content: `backtest-report-modal border border-border bg-background ${REPORT_MODAL_SIZE_CLASSES[reportModalSize.value]}`,
+  header: "min-h-0 gap-fib-4 border-b border-border px-fib-5 py-fib-4 sm:px-fib-5",
+  wrapper: "min-w-0 flex-1",
+  title: "w-full text-body",
+  description: "mt-fib-1 text-small",
+  body: "space-y-fib-5",
+}));
 const reportLoading = ref(false);
 const reportError = ref<string | null>(null);
 const reportSnapshotLoading = ref(false);
@@ -350,6 +370,58 @@ function startReportModalDrag(event: PointerEvent): void {
     applyPosition();
     stopReportModalDrag = null;
   };
+}
+
+function adjustReportModalSize(direction: -1 | 1): void {
+  const nextSize = Math.max(
+    0,
+    Math.min(
+      REPORT_MODAL_SIZE_CLASSES.length - 1,
+      reportModalSize.value + direction,
+    ),
+  );
+  if (nextSize === reportModalSize.value) return;
+  reportModalSize.value = nextSize;
+  void nextTick(keepReportModalInViewport);
+}
+
+function keepReportModalInViewport(): void {
+  const modal = document.querySelector<HTMLElement>(".backtest-report-modal");
+  if (!modal) return;
+
+  const bounds = modal.getBoundingClientRect();
+  const horizontalAdjustment =
+    bounds.left < 8
+      ? 8 - bounds.left
+      : bounds.right > window.innerWidth - 8
+        ? window.innerWidth - 8 - bounds.right
+        : 0;
+  const verticalAdjustment =
+    bounds.top < 8
+      ? 8 - bounds.top
+      : bounds.bottom > window.innerHeight - 8
+        ? window.innerHeight - 8 - bounds.bottom
+        : 0;
+  if (horizontalAdjustment === 0 && verticalAdjustment === 0) return;
+
+  const offsetX =
+    Number.parseFloat(
+      modal.style.getPropertyValue("--backtest-report-drag-x"),
+    ) || 0;
+  const offsetY =
+    Number.parseFloat(
+      modal.style.getPropertyValue("--backtest-report-drag-y"),
+    ) || 0;
+  modal.style.setProperty(
+    "--backtest-report-drag-x",
+    `${offsetX + horizontalAdjustment}px`,
+  );
+  modal.style.setProperty(
+    "--backtest-report-drag-y",
+    `${offsetY + verticalAdjustment}px`,
+  );
+  modal.style.left = "calc(50% + var(--backtest-report-drag-x))";
+  modal.style.top = "calc(50% + var(--backtest-report-drag-y))";
 }
 
 function dismissPlayGuide() {
@@ -2767,15 +2839,8 @@ watch(tradesOpen, (open) => {
           :overlay="false"
           :modal="false"
           :dismissible="false"
-          :ui="{
-            content: 'backtest-report-modal border border-border bg-background max-w-5xl',
-            header: 'min-h-0 gap-fib-4 border-b border-border px-fib-5 py-fib-4 sm:px-fib-5',
-            wrapper: 'min-w-0 flex-1',
-            title: 'w-full text-body',
-            description: 'mt-fib-1 text-small',
-            close: 'top-2 end-2',
-            body: 'space-y-fib-5',
-          }"
+          :close="false"
+          :ui="reportModalUi"
         >
           <template #title>
             <span
@@ -2784,6 +2849,52 @@ watch(tradesOpen, (open) => {
             >
               Backtest report
             </span>
+          </template>
+          <template #actions>
+            <div
+              class="flex shrink-0 items-center gap-fib-1"
+              role="group"
+              aria-label="Report panel controls"
+              @pointerdown.stop
+            >
+              <UButton
+                type="button"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                square
+                aria-label="Decrease report panel size"
+                :disabled="reportModalSize === 0"
+                @click="adjustReportModalSize(-1)"
+              >
+                <Minus :size="16" aria-hidden="true" />
+              </UButton>
+              <UButton
+                type="button"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                square
+                aria-label="Increase report panel size"
+                :disabled="
+                  reportModalSize === REPORT_MODAL_SIZE_CLASSES.length - 1
+                "
+                @click="adjustReportModalSize(1)"
+              >
+                <Plus :size="16" aria-hidden="true" />
+              </UButton>
+              <UButton
+                type="button"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                square
+                aria-label="Close backtest report"
+                @click="tradesOpen = false"
+              >
+                <X :size="16" aria-hidden="true" />
+              </UButton>
+            </div>
           </template>
           <template #body>
             <div
