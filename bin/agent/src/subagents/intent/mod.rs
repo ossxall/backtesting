@@ -8,6 +8,7 @@ use tokio::task::JoinSet;
 
 use crate::{
     config::{Config, OpenRouterConfig},
+    openrouter_pacing::{defer_after_rate_limit, wait_for_openrouter_slot},
     provider::ProviderError,
     tools::{
         backtest_status,
@@ -199,6 +200,7 @@ async fn interpret_playback_intent(
                 false,
             )
         })?;
+    wait_for_openrouter_slot().await;
     let response = client
         .post(&config.endpoint)
         .bearer_auth(api_key)
@@ -229,6 +231,14 @@ async fn interpret_playback_intent(
 
     if !response.status().is_success() {
         let status = response.status();
+        if status.as_u16() == 429 {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            defer_after_rate_limit(retry_after.as_deref()).await;
+        }
         let retryable = status.is_server_error() || status.as_u16() == 429;
         log_openrouter_failure(
             "intent_classification",

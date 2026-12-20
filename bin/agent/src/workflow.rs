@@ -21,6 +21,7 @@ use crate::{
 };
 
 const VALIDATION_REPAIR_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const MAX_VALIDATION_REPAIR_RETRIES: usize = 3;
 const NON_PROPOSAL_REPAIR_FEEDBACK: &str = "The previous repair response did not include corrected source. Return kind=proposal with the complete corrected file.";
 const PROVIDER_RESPONSE_REPAIR_FEEDBACK: &str = "The previous provider response contained no usable text. Return a complete source proposal as valid JSON.";
 
@@ -629,6 +630,9 @@ async fn run_generation(
         if tokio::time::Instant::now() >= repair_deadline {
             return Ok(validation_repair_timeout(&request.locale));
         }
+        if validation_attempt > MAX_VALIDATION_REPAIR_RETRIES {
+            return Ok(validation_repair_exhausted(&request.locale));
+        }
         if contains_secret_material(&candidate_content) {
             return Ok(WorkflowOutcome::failed(
                 "possible_secret_in_candidate",
@@ -709,18 +713,18 @@ async fn run_generation(
                             )?;
                         }
                         validation_attempt = validation_attempt.saturating_add(1);
-                        tokio::select! {
-                            _ = tokio::time::sleep_until(repair_deadline) => {
-                                return Ok(validation_repair_timeout(&request.locale));
-                            }
-                            _ = cancellation.changed() => {
-                                return Ok(WorkflowOutcome::failed(
-                                    "cancelled",
-                                    localize(&request.locale, "Operation cancelled."),
-                                    false,
-                                ));
-                            }
-                            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        if validation_attempt > MAX_VALIDATION_REPAIR_RETRIES {
+                            return Ok(validation_repair_exhausted(&request.locale));
+                        }
+                        if let Some(outcome) = wait_before_validation_repair(
+                            repair_deadline,
+                            cancellation,
+                            validation_attempt,
+                            &request.locale,
+                        )
+                        .await
+                        {
+                            return Ok(outcome);
                         }
                         continue;
                     }
@@ -740,6 +744,19 @@ async fn run_generation(
 
         if generated.proposal.is_none() && queue_non_proposal_repair(&mut repair_feedback) {
             validation_attempt = validation_attempt.saturating_add(1);
+            if validation_attempt > MAX_VALIDATION_REPAIR_RETRIES {
+                return Ok(validation_repair_exhausted(&request.locale));
+            }
+            if let Some(outcome) = wait_before_validation_repair(
+                repair_deadline,
+                cancellation,
+                validation_attempt,
+                &request.locale,
+            )
+            .await
+            {
+                return Ok(outcome);
+            }
             continue;
         }
         let Some(proposal) = generated.proposal else {
@@ -901,7 +918,42 @@ async fn run_generation(
         candidate_content = next_candidate;
         repair_feedback = validation.errors;
         validation_attempt = validation_attempt.saturating_add(1);
+        if validation_attempt > MAX_VALIDATION_REPAIR_RETRIES {
+            return Ok(validation_repair_exhausted(&request.locale));
+        }
+        if let Some(outcome) = wait_before_validation_repair(
+            repair_deadline,
+            cancellation,
+            validation_attempt,
+            &request.locale,
+        )
+        .await
+        {
+            return Ok(outcome);
+        }
     }
+}
+
+async fn wait_before_validation_repair(
+    deadline: tokio::time::Instant,
+    cancellation: &mut watch::Receiver<bool>,
+    retry_number: usize,
+    locale: &str,
+) -> Option<WorkflowOutcome> {
+    let delay = validation_repair_delay(retry_number);
+    tokio::select! {
+        _ = tokio::time::sleep_until(deadline) => Some(validation_repair_timeout(locale)),
+        _ = cancellation.changed() => Some(WorkflowOutcome::failed(
+            "cancelled",
+            localize(locale, "Operation cancelled."),
+            false,
+        )),
+        _ = tokio::time::sleep(delay) => None,
+    }
+}
+
+fn validation_repair_delay(retry_number: usize) -> Duration {
+    Duration::from_secs(1u64 << retry_number.saturating_sub(1).min(2))
 }
 
 fn validation_repair_timeout(locale: &str) -> WorkflowOutcome {
@@ -912,6 +964,17 @@ fn validation_repair_timeout(locale: &str) -> WorkflowOutcome {
             "The Engine validation repair loop reached its five-minute limit without a valid proposal.",
         ),
         true,
+    )
+}
+
+fn validation_repair_exhausted(locale: &str) -> WorkflowOutcome {
+    WorkflowOutcome::failed(
+        "validation_repair_limit",
+        localize(
+            locale,
+            "Automatic repair stopped after three attempts. Review the Engine diagnostics and refine the request before trying again.",
+        ),
+        false,
     )
 }
 
@@ -1071,6 +1134,9 @@ fn localize(locale: &str, english: &str) -> String {
             }
             "The Engine validation repair loop reached its five-minute limit without a valid proposal." => {
                 "El ciclo de corrección de la validación del Engine alcanzó el límite de cinco minutos sin generar una propuesta válida.".to_owned()
+            }
+            "Automatic repair stopped after three attempts. Review the Engine diagnostics and refine the request before trying again." => {
+                "La corrección automática se detuvo tras tres intentos. Revisa los diagnósticos del Engine y ajusta la solicitud antes de volver a intentarlo.".to_owned()
             }
             "The generated source exceeds the configured source size limit." => {
                 "El código generado supera el límite de tamaño configurado.".to_owned()
@@ -1254,6 +1320,19 @@ mod tests {
                 .contains("cinco minutos")
         );
         assert!(outcome.error.as_ref().unwrap().retryable);
+    }
+
+    #[test]
+    fn validation_repairs_use_bounded_exponential_backoff() {
+        assert_eq!(validation_repair_delay(1), Duration::from_secs(1));
+        assert_eq!(validation_repair_delay(2), Duration::from_secs(2));
+        assert_eq!(validation_repair_delay(3), Duration::from_secs(4));
+        assert_eq!(validation_repair_delay(4), Duration::from_secs(4));
+
+        assert_eq!(
+            validation_repair_exhausted("es").error.unwrap().code,
+            "validation_repair_limit"
+        );
     }
 
     #[test]

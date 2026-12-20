@@ -18,6 +18,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::{
     config::Config,
     knowledge,
+    openrouter_pacing::{defer_after_rate_limit, wait_for_openrouter_slot},
     store::Store,
     utils::{contains_secret_material, log_openrouter_failure, sha256_hex},
 };
@@ -373,6 +374,7 @@ async fn send_analysis_request(
     request: &ChatCompletionRequest,
     max_response_bytes: usize,
 ) -> Result<CompletionsResponse> {
+    wait_for_openrouter_slot().await;
     let response = client
         .post(&config.endpoint)
         .bearer_auth(api_key)
@@ -385,6 +387,14 @@ async fn send_analysis_request(
 
     let status = response.status();
     if !status.is_success() {
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            defer_after_rate_limit(retry_after.as_deref()).await;
+        }
         log_openrouter_failure(
             "engine_architecture",
             if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {

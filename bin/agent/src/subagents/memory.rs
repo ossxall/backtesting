@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::{
     config::{Config, MemoryConfig},
     embeddings::EmbeddingClient,
+    openrouter_pacing::{defer_after_rate_limit, wait_for_openrouter_slot},
     store::{PersistedSession, Store},
     utils::{contains_secret_material, log_openrouter_failure, sha256_hex},
     workflow::{ConversationMessage, ConversationRole},
@@ -28,6 +29,7 @@ const MAX_HISTORICAL_MESSAGES_PER_CHUNK: usize = 4;
 const MAX_SESSION_BYTES: usize = 4_000;
 const MAX_HISTORICAL_MESSAGE_BYTES: usize = 1_000;
 const MAX_EXISTING_MEMORY_BYTES: usize = 4_000;
+const MAX_REINDEX_BATCHES_PER_QUERY: usize = 1;
 const OBSERVER_INTERVAL_SECONDS: u64 = 30;
 const ANALYSIS_RETRY_COOLDOWN_SECONDS: u64 = 60;
 const MEMORY_ANALYSIS_RETRIES: usize = 2;
@@ -64,7 +66,7 @@ pub(crate) struct MemoryAgent {
     store: MemoryStore,
     embedding_client: Option<EmbeddingClient>,
     analysis_lock: Arc<Mutex<()>>,
-    last_analysis_attempt: Arc<Mutex<Option<(String, tokio::time::Instant)>>>,
+    last_analysis_attempt: Arc<Mutex<Option<tokio::time::Instant>>>,
 }
 
 impl MemoryAgent {
@@ -147,7 +149,7 @@ impl MemoryAgent {
                     client.model_revision(),
                 ) {
                     Ok(missing) => {
-                        for batch in missing.chunks(32) {
+                        for batch in missing.chunks(32).take(MAX_REINDEX_BATCHES_PER_QUERY) {
                             let inputs: Vec<String> = batch
                                 .iter()
                                 .map(|memory| format!("{}\n{}", memory.title, memory.content))
@@ -346,31 +348,18 @@ impl MemoryAgent {
             return Ok(());
         }
 
-        let batch_hash = sha256_hex(&serde_json::to_vec(
-            &safe_candidates
-                .iter()
-                .map(|candidate| {
-                    (
-                        &candidate.session_id,
-                        &candidate.transcript_hash,
-                        candidate.next_message_index,
-                    )
-                })
-                .collect::<Vec<_>>(),
-        )?);
         {
             let mut last_attempt = self.last_analysis_attempt.lock().await;
-            if let Some((previous_hash, attempted_at)) = last_attempt.as_ref()
-                && previous_hash == &batch_hash
+            if let Some(attempted_at) = last_attempt.as_ref()
                 && attempted_at.elapsed() < Duration::from_secs(ANALYSIS_RETRY_COOLDOWN_SECONDS)
             {
                 return Ok(());
             }
-            *last_attempt = Some((batch_hash, tokio::time::Instant::now()));
+            *last_attempt = Some(tokio::time::Instant::now());
         }
 
         let existing_memories = self.safe_memory_context()?;
-        let plan = match analyze_sessions(
+        let analysis_result = analyze_sessions(
             provider_config,
             &api_key,
             &safe_candidates,
@@ -378,8 +367,9 @@ impl MemoryAgent {
             config.agent.max_provider_response_bytes,
             provider_config.max_context_tokens,
         )
-        .await
-        {
+        .await;
+        *self.last_analysis_attempt.lock().await = Some(tokio::time::Instant::now());
+        let plan = match analysis_result {
             Ok(plan) => plan,
             Err(error) => {
                 log_openrouter_failure("memory_session_analysis", "analysis_failed", None);
@@ -711,6 +701,7 @@ async fn analyze_sessions(
             attempt + 1,
             MEMORY_ANALYSIS_RETRIES + 1
         );
+        wait_for_openrouter_slot().await;
         let response = client
             .post(&config.endpoint)
             .bearer_auth(api_key)
@@ -722,8 +713,16 @@ async fn analyze_sessions(
             .context("memory analysis provider is unavailable")?;
         let status = response.status();
         if !status.is_success() {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             let error_preview = read_memory_http_error_preview(response).await;
             let retryable = status.is_server_error() || status.as_u16() == 429;
+            if status.as_u16() == 429 {
+                defer_after_rate_limit(retry_after.as_deref()).await;
+            }
             log_openrouter_failure(
                 "memory_session_analysis",
                 if retryable {

@@ -59,6 +59,12 @@ editing Engine source; until it matches, generation proceeds without its summary
 OpenRouter transport failures and non-success HTTP statuses are logged to
 stderr with only the operation category and, when available, the HTTP status;
 request and response contents are not logged.
+OpenRouter requests from foreground and background agent features share a
+process-wide one-request-per-second pacing gate; HTTP 429 responses also defer
+the next request according to `Retry-After` when supplied. Automatic Engine
+repair is capped at three retries with increasing delays. Semantic-memory
+reindexing processes at most one 32-memory batch per retrieval, and automatic
+session analysis has a one-minute cooldown so new interactions are coalesced.
 OpenRouter completions use `openrouter-rs` typed request/response models.
 Code generation uses the configured `max_output_tokens` value as its
 reasoning-token limit and allows an equal additional completion budget for the

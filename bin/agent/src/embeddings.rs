@@ -3,7 +3,10 @@ use backtesting_memory::EmbeddingVector;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-use crate::config::MemoryConfig;
+use crate::{
+    config::MemoryConfig,
+    openrouter_pacing::{defer_after_rate_limit, wait_for_openrouter_slot},
+};
 
 const MAX_BATCH_SIZE: usize = 64;
 const MAX_INPUT_BYTES: usize = 16_384;
@@ -79,6 +82,7 @@ impl EmbeddingClient {
             .filter(|key| !key.trim().is_empty())
             .context("OPENROUTER_API_KEY is required for semantic memory search")?;
 
+        wait_for_openrouter_slot().await;
         let mut response = self
             .client
             .post(&self.config.embedding_endpoint)
@@ -93,6 +97,14 @@ impl EmbeddingClient {
             .context("OpenRouter embedding API is unavailable")?;
         let status = response.status();
         if !status.is_success() {
+            if status.as_u16() == 429 {
+                let retry_after = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
+                defer_after_rate_limit(retry_after.as_deref()).await;
+            }
             bail!("OpenRouter embedding API returned HTTP {status}");
         }
         let mut response_body = Vec::new();

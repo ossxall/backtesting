@@ -3,6 +3,7 @@ mod config;
 mod embeddings;
 mod engine_validation;
 mod knowledge;
+mod openrouter_pacing;
 mod provider;
 mod resources;
 mod store;

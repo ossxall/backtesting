@@ -463,8 +463,8 @@ mod tests {
 
     #[test]
     fn config_without_proposal_ttl_uses_the_24_hour_default() {
-        let contents = include_str!("../config.example.toml")
-            .replace("proposal_ttl_seconds = 86400\n", "");
+        let contents =
+            include_str!("../config.example.toml").replace("proposal_ttl_seconds = 86400\n", "");
         let config: Config = toml::from_str(&contents).unwrap();
         assert!(config.validate().is_ok());
         assert_eq!(config.agent.proposal_ttl_seconds, 86_400);

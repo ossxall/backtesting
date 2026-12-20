@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     config::OpenRouterConfig,
+    openrouter_pacing::{defer_after_rate_limit, wait_for_openrouter_slot},
     utils::{log_openrouter_failure, sha256_hex},
     workflow::{ConversationMessage, ConversationRole},
 };
@@ -539,6 +540,7 @@ async fn request_indicator_completion(
     max_response_bytes: usize,
 ) -> std::result::Result<String, ProviderError> {
     eprintln!("OpenRouter indicator request started: request_id={request_id} attempt={attempt}");
+    wait_for_openrouter_slot().await;
     let response = client
         .post(&config.endpoint)
         .bearer_auth(api_key)
@@ -576,6 +578,14 @@ async fn request_indicator_completion(
     );
     if !response.status().is_success() {
         let status = response.status();
+        if status.as_u16() == 429 {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            defer_after_rate_limit(retry_after.as_deref()).await;
+        }
         let retryable = status.is_server_error() || status.as_u16() == 429;
         log_openrouter_failure(
             "indicator_generation",
