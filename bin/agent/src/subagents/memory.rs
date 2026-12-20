@@ -210,8 +210,8 @@ impl MemoryAgent {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 interval.tick().await;
-                if let Err(_) = agent.observe_persisted_sessions(&config, &store).await {
-                    eprintln!("memory subagent session analysis failed");
+                if let Err(error) = agent.observe_persisted_sessions(&config, &store).await {
+                    log_session_analysis_failure("periodic_observer", &error);
                 }
             }
         });
@@ -223,8 +223,8 @@ impl MemoryAgent {
         }
         let agent = self.clone();
         tokio::spawn(async move {
-            if let Err(_) = agent.observe_persisted_sessions(&config, &store).await {
-                eprintln!("memory subagent session analysis failed");
+            if let Err(error) = agent.observe_persisted_sessions(&config, &store).await {
+                log_session_analysis_failure("after_operation", &error);
             }
         });
     }
@@ -530,6 +530,10 @@ impl MemoryAgent {
             }
         }
     }
+}
+
+fn log_session_analysis_failure(trigger: &str, error: &anyhow::Error) {
+    eprintln!("memory subagent session analysis failed: trigger={trigger} cause={error:#}");
 }
 
 fn memory_learning_enabled(config: &Config) -> bool {
