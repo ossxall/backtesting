@@ -2213,6 +2213,12 @@ watch(timeframeRemovalOpen, (open) => {
               </UPopover>
             </div>
 
+            <USeparator
+              orientation="vertical"
+              decorative
+              class="h-7"
+            />
+
             <div class="replay-navigation" role="group" aria-label="Candle navigation">
               <UButton
                 type="button"
