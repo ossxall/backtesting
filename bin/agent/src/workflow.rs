@@ -781,6 +781,7 @@ async fn run_generation(
                 "proposal": proposal,
                 "generated_code": next_candidate,
                 "base_content": base_content,
+                "request_text": message,
             });
             return Ok(WorkflowOutcome {
                 status: "awaiting_user",

@@ -16,6 +16,8 @@ const props = defineProps<{
   redoLoading?: boolean;
   undoDisabled?: boolean;
   redoDisabled?: boolean;
+  recreateAvailable?: boolean;
+  recreateDisabled?: boolean;
 }>();
 
 const previewAvailable = ref(false);
@@ -31,6 +33,7 @@ const emit = defineEmits<{
   "apply-proposal": [];
   "undo-proposal": [];
   "redo-proposal": [];
+  "recreate-proposal": [];
 }>();
 </script>
 
@@ -116,6 +119,18 @@ const emit = defineEmits<{
         @click="emit('redo-proposal')"
       >
         Rehacer
+      </UButton>
+      <UButton
+        v-else-if="recreateAvailable"
+        type="button"
+        size="xs"
+        color="neutral"
+        variant="outline"
+        icon="i-lucide-refresh-cw"
+        :disabled="recreateDisabled"
+        @click="emit('recreate-proposal')"
+      >
+        Recrear propuesta
       </UButton>
     </div>
   </div>

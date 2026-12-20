@@ -558,6 +558,9 @@ impl Store {
                 if let Some(base_content) = result.and_then(|value| value.get("base_content")) {
                     metadata["base_content"] = base_content.clone();
                 }
+                if let Some(request_text) = result.and_then(|value| value.get("request_text")) {
+                    metadata["request_text"] = request_text.clone();
+                }
             }
             if let Some(value) = result.and_then(|value| value.get("ui_preset")) {
                 metadata["ui_preset"] = value.clone();
@@ -1786,6 +1789,7 @@ mod tests {
                     "proposal": proposal,
                     "generated_code": "export function createIndicators() {}",
                     "base_content": "export function createIndicators() { return []; }",
+                    "request_text": "Crea un indicador.",
                 })),
                 None,
                 600,
@@ -1805,6 +1809,7 @@ mod tests {
         assert_eq!(proposal_message["proposal_state"], "pending");
         assert_eq!(proposal_message["proposal"], proposal);
         assert_eq!(proposal_message["operation_id"], operation_id);
+        assert_eq!(proposal_message["request_text"], "Crea un indicador.");
 
         assert!(
             store

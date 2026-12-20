@@ -582,6 +582,97 @@ function sourceForAgentMessage(message: AgentMessage): string {
   return "";
 }
 
+function setAgentProposalState(
+  proposalId: string,
+  state: NonNullable<AgentMessage["proposalState"]>,
+) {
+  for (const message of agentMessages.value) {
+    if (message.proposal?.proposal_id === proposalId) {
+      message.proposalState = state;
+    }
+  }
+}
+
+async function markProposalStaleIfOperationEnded(
+  pending: PendingAgentProposal,
+): Promise<boolean> {
+  try {
+    const operation = await getAgentOperation(pending.operationId);
+    if (
+      operation.status === "awaiting_user" &&
+      operation.result?.proposal?.proposal_sha256 ===
+        pending.proposal.proposal_sha256
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  const proposalId = pending.proposal.proposal_id;
+  setAgentProposalState(proposalId, "stale");
+  if (
+    pendingAgentProposal.value?.proposal.proposal_id === proposalId
+  ) {
+    pendingAgentProposal.value = null;
+  }
+  if (viewedProposalCode.value?.proposalId === proposalId) {
+    closeProposalCode();
+  }
+  return true;
+}
+
+function recreateAgentProposal(message: AgentMessage) {
+  const proposal = message.proposal;
+  if (
+    !proposal ||
+    agentStatus.value !== "ready" ||
+    creatingAgentSession.value ||
+    busy.value ||
+    props.backtestBusy
+  ) return;
+
+  const messageIndex = agentMessages.value.findIndex(
+    (candidate) => candidate.id === message.id,
+  );
+  const isDecision = (text: string) =>
+    /^(?:yes|no|y|n|sí|si|reject the proposed change\.|approve the proposed change\.)[.!?]*$/i.test(
+      text.trim(),
+    );
+  const previousRequest =
+    messageIndex < 0
+      ? undefined
+      : [...agentMessages.value.slice(0, messageIndex)]
+          .reverse()
+          .find(
+            (candidate) =>
+              candidate.role === "user" &&
+              !isDecision(candidate.parts.map((part) => part.text).join("\n")),
+          )
+          ?.parts.map((part) => part.text)
+          .join("\n")
+          .trim();
+  const originalRequest =
+    message.requestText && !isDecision(message.requestText)
+      ? message.requestText.trim()
+      : previousRequest;
+  const request =
+    originalRequest ||
+    `Crea una nueva propuesta para: ${proposal.summary}`;
+  const targetFile = workspaceFileForProposalPath(
+    proposal.files[0]?.path ?? "",
+  );
+
+  rememberAgentMessage(request);
+  addAgentMessage("user", request);
+  agentConversationLocale.value = detectRequestLocale(request);
+  void startAgentOperation(
+    request,
+    undefined,
+    targetFile === "strategy" ? "strategy.ts" : "indicators.ts",
+  );
+}
+
 function scheduleAgentMessageHistorySave() {
   if (!agentMessageHistoryLoaded || agentMessageHistorySaveScheduled) return;
   agentMessageHistorySaveScheduled = true;
@@ -823,6 +914,7 @@ async function startAgentOperation(
           baseContent,
           baseVersion,
           targetFile,
+          message,
         );
         completed = true;
       } else {
@@ -847,6 +939,7 @@ async function displayAgentResult(
   baseContent: string,
   baseVersion: number,
   requestedFile: WorkspaceFileId,
+  requestText: string,
 ) {
   if (result.kind === "proposal" && result.proposal) {
     if (!(await verifyProposalHash(result.proposal))) {
@@ -876,6 +969,7 @@ async function displayAgentResult(
         operationId,
         proposal: result.proposal,
         proposalState: "pending",
+        requestText: result.request_text ?? requestText,
         generatedCode: code,
         baseContent,
       },
@@ -1070,13 +1164,17 @@ async function applyAgentProposal() {
         "Se aplicó y activó en Master. Usa Undo en la propuesta para restaurar la revisión anterior del backtest.",
       ),
     );
+    setAgentProposalState(pending.proposal.proposal_id, "approved");
     emit("applied", backtestId);
   } catch (error) {
-    if (
-      approvalRecorded ||
-      (error instanceof Error &&
-        /changed|stale|hash|range|expected text/i.test(error.message))
-    ) {
+    const stale =
+      error instanceof Error &&
+      /changed|stale|hash|range|expected text/i.test(error.message);
+    const operationEnded = await markProposalStaleIfOperationEnded(pending);
+    if (stale || approvalRecorded) {
+      setAgentProposalState(pending.proposal.proposal_id, "stale");
+    }
+    if (approvalRecorded || stale || operationEnded) {
       pendingAgentProposal.value = null;
       closeProposalCode();
     }
@@ -1177,6 +1275,7 @@ async function cancelAgentProposal() {
       "backtest.activate",
     );
     pendingAgentProposal.value = null;
+    setAgentProposalState(pending.proposal.proposal_id, "rejected");
     closeProposalCode();
     addAgentMessage(
       "assistant",
@@ -1186,6 +1285,7 @@ async function cancelAgentProposal() {
       ),
     );
   } catch (error) {
+    await markProposalStaleIfOperationEnded(pending);
     addAgentMessage(
       "assistant",
       error instanceof Error
@@ -1736,12 +1836,20 @@ onMounted(async () => {
         if (
           draft.workspace_revision !== proposal.base_revision ||
           draft[targetFile] !== lastProposalMessage.baseContent
-        ) return;
+        ) {
+          if (lastProposalMessage.proposalState === "pending") {
+            setAgentProposalState(proposal.proposal_id, "stale");
+          }
+          return;
+        }
         const operation = await getAgentOperation(lastProposalMessage.operationId);
         if (
           operation.status !== "awaiting_user" ||
           operation.result?.proposal?.proposal_sha256 !== proposal.proposal_sha256
         ) {
+          if (lastProposalMessage.proposalState === "pending") {
+            setAgentProposalState(proposal.proposal_id, "stale");
+          }
           return;
         }
         selectFile(targetFile);
@@ -2110,11 +2218,22 @@ onUnmounted(() => {
                   :redo-loading="proposalUndo?.undoing"
                   :undo-disabled="busy || backtestBusy || proposalUndo?.undoing"
                   :redo-disabled="busy || backtestBusy || proposalUndo?.undoing"
+                  :recreate-available="
+                    message.proposalState === 'rejected' ||
+                    message.proposalState === 'stale'
+                  "
+                  :recreate-disabled="
+                    agentStatus !== 'ready' ||
+                    busy ||
+                    backtestBusy ||
+                    creatingAgentSession
+                  "
                   @view-in-code="viewProposalInCode(message)"
                   @cancel-proposal="cancelAgentProposal"
                   @apply-proposal="applyAgentProposal"
                   @undo-proposal="undoAgentProposal"
                   @redo-proposal="redoAgentProposal"
+                  @recreate-proposal="recreateAgentProposal(message)"
                 />
                 <div
                   v-if="part.type === 'text' && message.uiPreset === 'yes_no'"

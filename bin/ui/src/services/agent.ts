@@ -34,6 +34,7 @@ export type AgentOperationResult = {
   proposal?: AgentProposal;
   generated_code?: string;
   base_content?: string;
+  request_text?: string;
   playback?: {
     action: "prev" | "next" | "play" | "pause" | "speed" | "batch";
     success: boolean;
@@ -69,7 +70,8 @@ export type AgentChatMessage = {
   uiPreset?: AgentUiPreset;
   targetFile?: AgentTargetFile;
   proposal?: AgentProposal;
-  proposalState?: "pending" | "approved" | "rejected";
+  proposalState?: "pending" | "approved" | "rejected" | "stale";
+  requestText?: string;
   generatedCode?: string;
   baseContent?: string;
 };
@@ -83,6 +85,7 @@ type StoredAgentMessage = {
   target_file?: AgentTargetFile;
   proposal?: AgentProposal;
   proposal_state?: "pending" | "approved" | "rejected";
+  request_text?: string;
   generated_code?: string;
   base_content?: string;
 };
@@ -130,7 +133,9 @@ export async function loadCurrentAgentSession(): Promise<{
         (message.generated_code !== undefined &&
           typeof message.generated_code !== "string") ||
         (message.base_content !== undefined &&
-          typeof message.base_content !== "string"),
+          typeof message.base_content !== "string") ||
+        (message.request_text !== undefined &&
+          typeof message.request_text !== "string"),
     )
   ) {
     throw new Error("The agent returned an invalid chat session.");
@@ -157,6 +162,9 @@ export async function loadCurrentAgentSession(): Promise<{
         : {}),
       ...(message.base_content !== undefined
         ? { baseContent: message.base_content }
+        : {}),
+      ...(message.request_text !== undefined
+        ? { requestText: message.request_text }
         : {}),
     })),
   };
