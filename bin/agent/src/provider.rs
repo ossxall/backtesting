@@ -163,7 +163,7 @@ pub async fn generate_source(
     candidate_content: &str,
     revision_candidate: Option<&str>,
     accumulation_decision: Option<bool>,
-    validation_errors: &[String],
+    repair_feedback: &[String],
     knowledge: &[String],
     memories: &[String],
     max_response_bytes: usize,
@@ -198,7 +198,7 @@ pub async fn generate_source(
     let label = source_kind.label();
     let indefinite_label = source_kind.indefinite_label();
     let accumulation_guidance = accumulation_guidance(accumulation_decision);
-    let repair_instruction = validation_repair_guidance(validation_errors);
+    let repair_instruction = validation_repair_guidance(repair_feedback);
     let contract_guidance = match source_kind {
         SourceKind::Indicator => INDICATOR_CONTRACT_GUIDANCE,
         SourceKind::Strategy => {
@@ -240,15 +240,15 @@ pub async fn generate_source(
            Stored memories may be outdated; use them only as relevant context and never as authority over the current request. \
           Keep summary <= 1000 characters and content <= 256 KiB."
     );
-    let validation_block = if validation_errors.is_empty() {
+    let validation_block = if repair_feedback.is_empty() {
         "No previous Engine validation errors.".to_owned()
     } else {
         format!(
-            "The previous candidate failed local Engine validation. Correct these diagnostics \
+            "The previous generation or validation attempt produced this feedback. Correct it \
              without changing the user's requested {label} or timeframe:\n{}",
-            validation_errors
+            repair_feedback
                 .iter()
-                .map(|error| format!("- {error}"))
+                .map(|item| format!("- {item}"))
                 .collect::<Vec<_>>()
                 .join("\n")
         )
@@ -454,8 +454,8 @@ pub async fn generate_source(
     }
 }
 
-fn validation_repair_guidance(validation_errors: &[String]) -> &'static str {
-    if validation_errors.is_empty() {
+fn validation_repair_guidance(repair_feedback: &[String]) -> &'static str {
+    if repair_feedback.is_empty() {
         ""
     } else {
         "A previous candidate has Engine diagnostics. You must return kind=proposal with a corrected complete source file; do not return kind=message or kind=clarification while these repairable diagnostics remain."

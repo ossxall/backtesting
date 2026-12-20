@@ -22,6 +22,7 @@ use crate::{
 
 const VALIDATION_REPAIR_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const NON_PROPOSAL_REPAIR_FEEDBACK: &str = "The previous repair response did not include corrected source. Return kind=proposal with the complete corrected file.";
+const PROVIDER_RESPONSE_REPAIR_FEEDBACK: &str = "The previous provider response contained no usable text. Return a complete source proposal as valid JSON.";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -583,7 +584,7 @@ async fn run_generation(
     let max_response_bytes = config.agent.max_provider_response_bytes;
     let max_context_tokens = config.profiles.development.openrouter.max_context_tokens;
     let mut candidate_content = base_content.clone();
-    let mut validation_errors = Vec::new();
+    let mut repair_feedback = Vec::new();
     let mut validation_attempt = 0usize;
     let repair_deadline = tokio::time::Instant::now() + VALIDATION_REPAIR_TIMEOUT;
 
@@ -603,7 +604,7 @@ async fn run_generation(
         }
         store.update_stage(
             operation_id,
-            if validation_errors.is_empty() {
+            if repair_feedback.is_empty() {
                 "provider"
             } else {
                 "repairing"
@@ -649,7 +650,7 @@ async fn run_generation(
             } else {
                 None
             },
-            validation_errors.clone(),
+            repair_feedback.clone(),
             fragments.clone(),
             memories.clone(),
             max_response_bytes,
@@ -669,7 +670,35 @@ async fn run_generation(
             generated = tasks.join_next() => {
                 match generated {
                     Some(Ok(Ok(generated))) => generated,
-                    Some(Ok(Err(error))) => return Ok(provider_failure(&request.locale, error)),
+                    Some(Ok(Err(error))) if queue_provider_repair(&error, &mut repair_feedback) => {
+                        if error.code == "provider_response_invalid"
+                            || error.code == "provider_output_invalid"
+                        {
+                            store.update_stage(
+                                operation_id,
+                                "repairing",
+                                (50 + validation_attempt.saturating_mul(15).min(45)) as u8,
+                            )?;
+                        }
+                        validation_attempt = validation_attempt.saturating_add(1);
+                        tokio::select! {
+                            _ = tokio::time::sleep_until(repair_deadline) => {
+                                return Ok(validation_repair_timeout(&request.locale));
+                            }
+                            _ = cancellation.changed() => {
+                                return Ok(WorkflowOutcome::failed(
+                                    "cancelled",
+                                    localize(&request.locale, "Operation cancelled."),
+                                    false,
+                                ));
+                            }
+                            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        }
+                        continue;
+                    }
+                    Some(Ok(Err(error))) => {
+                        return Ok(provider_failure(&request.locale, error));
+                    }
                     Some(Err(_)) | None => {
                         return Ok(WorkflowOutcome::failed(
                             "coding_subagent_failed",
@@ -681,7 +710,7 @@ async fn run_generation(
             }
         };
 
-        if generated.proposal.is_none() && queue_non_proposal_repair(&mut validation_errors) {
+        if generated.proposal.is_none() && queue_non_proposal_repair(&mut repair_feedback) {
             validation_attempt = validation_attempt.saturating_add(1);
             continue;
         }
@@ -842,7 +871,7 @@ async fn run_generation(
             ));
         }
         candidate_content = next_candidate;
-        validation_errors = validation.errors;
+        repair_feedback = validation.errors;
         validation_attempt = validation_attempt.saturating_add(1);
     }
 }
@@ -858,15 +887,34 @@ fn validation_repair_timeout(locale: &str) -> WorkflowOutcome {
     )
 }
 
-fn queue_non_proposal_repair(validation_errors: &mut Vec<String>) -> bool {
-    if validation_errors.is_empty() {
+fn queue_provider_repair(error: &ProviderError, repair_feedback: &mut Vec<String>) -> bool {
+    let malformed_response = matches!(
+        error.code,
+        "provider_response_invalid" | "provider_output_invalid"
+    );
+    if !error.retryable && !malformed_response {
         return false;
     }
-    if !validation_errors
-        .iter()
-        .any(|error| error == NON_PROPOSAL_REPAIR_FEEDBACK)
+
+    if malformed_response
+        && !repair_feedback
+            .iter()
+            .any(|item| item == PROVIDER_RESPONSE_REPAIR_FEEDBACK)
     {
-        validation_errors.push(NON_PROPOSAL_REPAIR_FEEDBACK.to_owned());
+        repair_feedback.push(PROVIDER_RESPONSE_REPAIR_FEEDBACK.to_owned());
+    }
+    true
+}
+
+fn queue_non_proposal_repair(repair_feedback: &mut Vec<String>) -> bool {
+    if repair_feedback.is_empty() {
+        return false;
+    }
+    if !repair_feedback
+        .iter()
+        .any(|item| item == NON_PROPOSAL_REPAIR_FEEDBACK)
+    {
+        repair_feedback.push(NON_PROPOSAL_REPAIR_FEEDBACK.to_owned());
     }
     true
 }
@@ -1119,6 +1167,29 @@ mod tests {
                 .iter()
                 .any(|error| error == NON_PROPOSAL_REPAIR_FEEDBACK)
         );
+    }
+
+    #[test]
+    fn malformed_provider_text_is_retried_but_permanent_provider_errors_are_not() {
+        let mut feedback = Vec::new();
+        let reasoning_only = ProviderError {
+            code: "provider_response_invalid",
+            message: "Provider response did not contain a text message".to_owned(),
+            retryable: false,
+        };
+        assert!(queue_provider_repair(&reasoning_only, &mut feedback));
+        assert!(
+            feedback
+                .iter()
+                .any(|item| item == PROVIDER_RESPONSE_REPAIR_FEEDBACK)
+        );
+
+        let permanent = ProviderError {
+            code: "context_limit_exceeded",
+            message: "The context is too large".to_owned(),
+            retryable: false,
+        };
+        assert!(!queue_provider_repair(&permanent, &mut feedback));
     }
 
     #[test]
