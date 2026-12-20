@@ -29,6 +29,7 @@ import {
   previewRevisionInSandbox,
   validateRevisionInSandbox,
 } from "./validator-client.js";
+import { analyzeStrategyFlow } from "./strategy-flow.js";
 import { parseTimeframes } from "../aggregator/candle-aggregator.js";
 import { DEFAULT_CHART_TIMEFRAME } from "../indicators/catalog.js";
 
@@ -336,6 +337,17 @@ async function route(
       valid: errors.length === 0,
       errors,
     });
+    return;
+  }
+
+  if (url.pathname === "/workspace/strategy-flow" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    assertAllowedKeys(body, ["strategy"]);
+    if (typeof body.strategy !== "string") {
+      throw new WorkspaceHttpError(400, "strategy must be a string");
+    }
+    assertSourceSize(body.strategy);
+    sendJson(response, 200, { graph: analyzeStrategyFlow(body.strategy) });
     return;
   }
 

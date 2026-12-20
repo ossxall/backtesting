@@ -318,6 +318,149 @@
         }
       }
     },
+    "/workspace/strategy-flow": {
+      "post": {
+        "operationId": "analyzeWorkspaceStrategyFlow",
+        "description": "Statically extracts a bounded control-flow graph from candidate strategy.ts source. The source is parsed but never executed; this analysis is independent of the current draft revision.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "strategy"
+                ],
+                "properties": {
+                  "strategy": {
+                    "type": "string",
+                    "maxLength": 262144,
+                    "description": "Candidate strategy.ts source; UTF-8 byte length must not exceed 262144.",
+                    "x-maxBytes": 262144
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Static strategy flow graph tied to the exact source hash.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "graph"
+                  ],
+                  "properties": {
+                    "graph": {
+                      "type": "object",
+                      "required": [
+                        "version",
+                        "source_hash",
+                        "status",
+                        "entry",
+                        "nodes",
+                        "edges",
+                        "warnings"
+                      ],
+                      "properties": {
+                        "version": {
+                          "const": 1
+                        },
+                        "source_hash": {
+                          "$ref": "#/components/schemas/Sha256"
+                        },
+                        "status": {
+                          "enum": [
+                            "complete",
+                            "partial"
+                          ]
+                        },
+                        "entry": {
+                          "type": "string"
+                        },
+                        "nodes": {
+                          "type": "array",
+                          "maxItems": 200,
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "kind",
+                              "label"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "start",
+                                  "decision",
+                                  "action",
+                                  "order",
+                                  "end",
+                                  "unsupported"
+                                ]
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "source_line": {
+                                "type": "integer",
+                                "minimum": 1
+                              }
+                            }
+                          }
+                        },
+                        "edges": {
+                          "type": "array",
+                          "maxItems": 1000,
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "from",
+                              "to"
+                            ],
+                            "properties": {
+                              "from": {
+                                "type": "string"
+                              },
+                              "to": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "warnings": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/workspace/preview": {
       "post": {
         "operationId": "previewWorkspaceIndicators",

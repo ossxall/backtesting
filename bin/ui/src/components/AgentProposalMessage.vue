@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import AgentProposalPreview from "@/components/AgentProposalPreview.vue";
+import AgentStrategyFlowPreview from "@/components/AgentStrategyFlowPreview.vue";
 import type { AgentProposal } from "@/services/agent";
 
 const props = defineProps<{
@@ -53,14 +54,19 @@ const emit = defineEmits<{
       :expected-revision="proposal.base_revision"
       @availability-change="previewAvailable = $event"
     />
-    <UAlert
-      v-else
-      color="info"
-      variant="subtle"
-      icon="i-lucide-shield-check"
-      title="Comprobación estática completada"
-      description="La estrategia pasó la validación TypeScript del Engine. La comprobación de comportamiento requiere ejecutar un backtest después de aplicarla."
-    />
+    <template v-else>
+      <AgentStrategyFlowPreview
+        :source="source"
+      />
+      <UAlert
+        color="info"
+        variant="subtle"
+        icon="i-lucide-shield-check"
+        title="Comprobación estática completada"
+        description="El diagrama describe la estructura del código; la comprobación de comportamiento requiere ejecutar un backtest después de aplicarla."
+        class="strategy-validation-alert"
+      />
+    </template>
     <div class="proposal-message-actions">
       <UButton
         type="button"
@@ -177,6 +183,11 @@ const emit = defineEmits<{
   justify-content: space-between;
   gap: 8px;
   margin: -4px auto 0;
+}
+
+.strategy-validation-alert {
+  width: min(100%, 760px);
+  margin: 0 auto 12px;
 }
 
 .proposal-decision-actions {

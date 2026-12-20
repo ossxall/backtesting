@@ -49,6 +49,31 @@ export interface WorkspaceIndicatorPreview {
   markers: IndicatorMarker[];
 }
 
+export type StrategyFlowNodeKind =
+  | "start"
+  | "decision"
+  | "action"
+  | "order"
+  | "end"
+  | "unsupported";
+
+export interface StrategyFlowNode {
+  id: string;
+  kind: StrategyFlowNodeKind;
+  label: string;
+  source_line?: number;
+}
+
+export interface StrategyFlowGraph {
+  version: 1;
+  source_hash: string;
+  status: "complete" | "partial";
+  entry: string;
+  nodes: StrategyFlowNode[];
+  edges: Array<{ from: string; to: string; label?: string }>;
+  warnings: string[];
+}
+
 export interface WorkspaceApplyResult {
   revision_id: string;
   backtest: MasterView;
@@ -214,6 +239,26 @@ export async function previewWorkspaceIndicators(
   return preview;
 }
 
+export async function analyzeWorkspaceStrategyFlow(
+  strategy: string,
+  signal?: AbortSignal,
+): Promise<StrategyFlowGraph> {
+  const value: unknown = await requestJson("/workspace/strategy-flow", {
+    method: "POST",
+    body: JSON.stringify({ strategy }),
+    ...(signal ? { signal } : {}),
+  });
+  if (!isRecord(value) || !isRecord(value.graph)) {
+    throw new Error("Engine returned an invalid strategy flow response.");
+  }
+
+  const graph = parseStrategyFlowGraph(value.graph);
+  if (graph.source_hash !== (await sha256Hex(strategy))) {
+    throw new Error("Engine analyzed a different strategy source.");
+  }
+  return graph;
+}
+
 export async function applyWorkspace(
   symbol?: string,
   idempotencyKey = crypto.randomUUID(),
@@ -305,6 +350,16 @@ async function requestJson<T>(
     throw new WorkspaceError(message, errors, response.status);
   }
   return value as T;
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 export class WorkspaceError extends Error {
@@ -423,6 +478,86 @@ function parsePreviewMarker(value: unknown): IndicatorMarker {
       : {}),
     ...(typeof value.offset === "number" ? { offset: value.offset } : {}),
   } as IndicatorMarker;
+}
+
+function parseStrategyFlowGraph(value: Record<string, unknown>): StrategyFlowGraph {
+  const nodeKinds = new Set<StrategyFlowNodeKind>([
+    "start",
+    "decision",
+    "action",
+    "order",
+    "end",
+    "unsupported",
+  ]);
+  if (
+    value.version !== 1 ||
+    !isSha256(value.source_hash) ||
+    (value.status !== "complete" && value.status !== "partial") ||
+    typeof value.entry !== "string" ||
+    !Array.isArray(value.nodes) ||
+    value.nodes.length === 0 ||
+    value.nodes.length > 200 ||
+    !Array.isArray(value.edges) ||
+    value.edges.length > 1_000 ||
+    !Array.isArray(value.warnings) ||
+    !value.warnings.every((warning) => typeof warning === "string")
+  ) {
+    throw new Error("Engine returned an invalid strategy flow graph.");
+  }
+
+  const nodes = value.nodes.map((node): StrategyFlowNode => {
+    if (
+      !isRecord(node) ||
+      typeof node.id !== "string" ||
+      !/^n\d+$/.test(node.id) ||
+      typeof node.kind !== "string" ||
+      !nodeKinds.has(node.kind as StrategyFlowNodeKind) ||
+      typeof node.label !== "string" ||
+      node.label.length > 400 ||
+      (node.source_line !== undefined &&
+        (!Number.isSafeInteger(node.source_line) || (node.source_line as number) < 1))
+    ) {
+      throw new Error("Engine returned an invalid strategy flow node.");
+    }
+    return {
+      id: node.id,
+      kind: node.kind as StrategyFlowNodeKind,
+      label: node.label,
+      ...(node.source_line !== undefined
+        ? { source_line: node.source_line as number }
+        : {}),
+    };
+  });
+  const nodeIds = new Set(nodes.map(({ id }) => id));
+  if (!nodeIds.has(value.entry)) {
+    throw new Error("Strategy flow graph has no valid entry node.");
+  }
+  const edges = value.edges.map((edge) => {
+    if (
+      !isRecord(edge) ||
+      typeof edge.from !== "string" ||
+      typeof edge.to !== "string" ||
+      !nodeIds.has(edge.from) ||
+      !nodeIds.has(edge.to) ||
+      (edge.label !== undefined && typeof edge.label !== "string")
+    ) {
+      throw new Error("Engine returned an invalid strategy flow edge.");
+    }
+    return {
+      from: edge.from,
+      to: edge.to,
+      ...(typeof edge.label === "string" ? { label: edge.label } : {}),
+    };
+  });
+  return {
+    version: 1,
+    source_hash: value.source_hash,
+    status: value.status,
+    entry: value.entry,
+    nodes,
+    edges,
+    warnings: value.warnings as string[],
+  };
 }
 
 function isWorkspaceFile(

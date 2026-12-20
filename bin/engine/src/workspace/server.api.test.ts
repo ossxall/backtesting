@@ -21,6 +21,7 @@ test("workspace OpenAPI contract declares revision-guarded routes", async () => 
   assert.ok(contract.paths?.["/workspace/revisions/{revision_id}/visuals"]?.get);
   assert.ok(contract.paths?.["/workspace/validate"]?.post);
   assert.ok(contract.paths?.["/workspace/preview"]?.post);
+  assert.ok(contract.paths?.["/workspace/strategy-flow"]?.post);
   assert.ok(contract.paths?.["/workspace/apply"]?.post);
 });
 
@@ -79,6 +80,45 @@ test("workspace GET exposes deterministic revision and content hashes", async ()
       "indicators",
       "strategy",
     ]);
+  });
+});
+
+test("strategy flow analysis returns a static graph for candidate source", async () => {
+  await withWorkspaceServer(async (baseUrl) => {
+    const strategy = `export function createStrategy() {
+      return {
+        update(_values, context) {
+          if (context.candle.close > 100) {
+            return [{
+              kind: "order",
+              positionSide: "long",
+              action: "open",
+              type: "market",
+              timeframe: "1m",
+            }];
+          }
+          return [];
+        },
+        applyOldState() {},
+        getOldState() { return null; },
+      };
+    }`;
+    const result = await requestJson(`${baseUrl}/workspace/strategy-flow`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ strategy }),
+    });
+
+    assert.equal(result.response.status, 200);
+    const graph = result.body.graph as {
+      status: string;
+      source_hash: string;
+      nodes: Array<{ kind: string; label: string }>;
+    };
+    assert.equal(graph.status, "complete");
+    assert.match(graph.source_hash, /^[a-f0-9]{64}$/);
+    assert.ok(graph.nodes.some((node) => node.kind === "decision"));
+    assert.ok(graph.nodes.some((node) => node.kind === "order"));
   });
 });
 

@@ -28,6 +28,8 @@
     "repomix": "^1.19.0"
   },
   "dependencies": {
+    "@babel/parser": "^8.1.9",
+    "@babel/types": "^8.1.8",
     "@nats-io/jetstream": "^3.5.0",
     "@nats-io/nats-core": "^3.5.0",
     "@nats-io/transport-node": "^3.5.0",

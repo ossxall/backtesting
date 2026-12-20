@@ -82,6 +82,8 @@ src/
     server.api.test.ts
     server.test.ts
     server.ts
+    strategy-flow.test.ts
+    strategy-flow.ts
     validator-client.test.ts
     validator-client.ts
     validator-worker.ts
@@ -7773,6 +7775,149 @@ function isRecord(value: unknown): value is Record<string, unknown> {
         }
       }
     },
+    "/workspace/strategy-flow": {
+      "post": {
+        "operationId": "analyzeWorkspaceStrategyFlow",
+        "description": "Statically extracts a bounded control-flow graph from candidate strategy.ts source. The source is parsed but never executed; this analysis is independent of the current draft revision.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "strategy"
+                ],
+                "properties": {
+                  "strategy": {
+                    "type": "string",
+                    "maxLength": 262144,
+                    "description": "Candidate strategy.ts source; UTF-8 byte length must not exceed 262144.",
+                    "x-maxBytes": 262144
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Static strategy flow graph tied to the exact source hash.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "graph"
+                  ],
+                  "properties": {
+                    "graph": {
+                      "type": "object",
+                      "required": [
+                        "version",
+                        "source_hash",
+                        "status",
+                        "entry",
+                        "nodes",
+                        "edges",
+                        "warnings"
+                      ],
+                      "properties": {
+                        "version": {
+                          "const": 1
+                        },
+                        "source_hash": {
+                          "$ref": "#/components/schemas/Sha256"
+                        },
+                        "status": {
+                          "enum": [
+                            "complete",
+                            "partial"
+                          ]
+                        },
+                        "entry": {
+                          "type": "string"
+                        },
+                        "nodes": {
+                          "type": "array",
+                          "maxItems": 200,
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "kind",
+                              "label"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "start",
+                                  "decision",
+                                  "action",
+                                  "order",
+                                  "end",
+                                  "unsupported"
+                                ]
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "source_line": {
+                                "type": "integer",
+                                "minimum": 1
+                              }
+                            }
+                          }
+                        },
+                        "edges": {
+                          "type": "array",
+                          "maxItems": 1000,
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "from",
+                              "to"
+                            ],
+                            "properties": {
+                              "from": {
+                                "type": "string"
+                              },
+                              "to": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "warnings": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/workspace/preview": {
       "post": {
         "operationId": "previewWorkspaceIndicators",
@@ -9638,6 +9783,7 @@ test("workspace OpenAPI contract declares revision-guarded routes", async () => 
   assert.ok(contract.paths?.["/workspace/revisions/{revision_id}/visuals"]?.get);
   assert.ok(contract.paths?.["/workspace/validate"]?.post);
   assert.ok(contract.paths?.["/workspace/preview"]?.post);
+  assert.ok(contract.paths?.["/workspace/strategy-flow"]?.post);
   assert.ok(contract.paths?.["/workspace/apply"]?.post);
 });
 
@@ -9696,6 +9842,45 @@ test("workspace GET exposes deterministic revision and content hashes", async ()
       "indicators",
       "strategy",
     ]);
+  });
+});
+
+test("strategy flow analysis returns a static graph for candidate source", async () => {
+  await withWorkspaceServer(async (baseUrl) => {
+    const strategy = `export function createStrategy() {
+      return {
+        update(_values, context) {
+          if (context.candle.close > 100) {
+            return [{
+              kind: "order",
+              positionSide: "long",
+              action: "open",
+              type: "market",
+              timeframe: "1m",
+            }];
+          }
+          return [];
+        },
+        applyOldState() {},
+        getOldState() { return null; },
+      };
+    }`;
+    const result = await requestJson(`${baseUrl}/workspace/strategy-flow`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ strategy }),
+    });
+
+    assert.equal(result.response.status, 200);
+    const graph = result.body.graph as {
+      status: string;
+      source_hash: string;
+      nodes: Array<{ kind: string; label: string }>;
+    };
+    assert.equal(graph.status, "complete");
+    assert.match(graph.source_hash, /^[a-f0-9]{64}$/);
+    assert.ok(graph.nodes.some((node) => node.kind === "decision"));
+    assert.ok(graph.nodes.some((node) => node.kind === "order"));
   });
 });
 
@@ -10377,6 +10562,7 @@ import {
   previewRevisionInSandbox,
   validateRevisionInSandbox,
 } from "./validator-client.js";
+import { analyzeStrategyFlow } from "./strategy-flow.js";
 import { parseTimeframes } from "../aggregator/candle-aggregator.js";
 import { DEFAULT_CHART_TIMEFRAME } from "../indicators/catalog.js";
 
@@ -10684,6 +10870,17 @@ async function route(
       valid: errors.length === 0,
       errors,
     });
+    return;
+  }
+
+  if (url.pathname === "/workspace/strategy-flow" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    assertAllowedKeys(body, ["strategy"]);
+    if (typeof body.strategy !== "string") {
+      throw new WorkspaceHttpError(400, "strategy must be a string");
+    }
+    assertSourceSize(body.strategy);
+    sendJson(response, 200, { graph: analyzeStrategyFlow(body.strategy) });
     return;
   }
 
@@ -11782,6 +11979,571 @@ class WorkspaceHttpError extends Error {
     super(message);
     this.name = "WorkspaceHttpError";
   }
+}
+````
+
+## File: src/workspace/strategy-flow.test.ts
+````typescript
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { analyzeStrategyFlow } from "./strategy-flow.js";
+
+test("strategy flow extracts decisions, state changes, and static order metadata", () => {
+  const source = `export function createStrategy(): BacktestStrategy {
+    let armed = true;
+    return {
+      update(values, context) {
+        const rsi = values[0];
+        if (!rsi || rsi.value === null) return [];
+        if (rsi.value > 30) {
+          armed = true;
+          return [];
+        }
+        if (!armed) return [];
+        armed = false;
+        return [{
+          kind: "order",
+          positionSide: "long",
+          action: context.portfolio.long.quantity > 0 ? "add" : "open",
+          type: "market",
+          timeframe: "30m",
+          stopLossPercent: -1,
+          cashFraction: 0.25,
+        }];
+      },
+      applyOldState() {},
+      getOldState() { return { armed }; },
+    };
+  }`;
+
+  const graph = analyzeStrategyFlow(source);
+
+  assert.equal(graph.status, "complete");
+  assert.equal(graph.source_hash.length, 64);
+  assert.ok(graph.nodes.some((node) => node.kind === "decision" && node.label.includes("rsi.value > 30")));
+  assert.ok(graph.nodes.some((node) => node.kind === "action" && node.label.includes("armed = false")));
+  const order = graph.nodes.find((node) => node.kind === "order");
+  assert.ok(order);
+  assert.match(order.label, /Acción: context\.portfolio\.long\.quantity > 0/);
+  assert.match(order.label, /Timeframe: "30m"/);
+  assert.match(order.label, /Stop loss %: -1/);
+  assert.ok(graph.nodes.some((node) => node.kind === "action" && node.label.includes("const rsi")));
+  assert.ok(graph.edges.some((edge) => edge.label === "Sí"));
+  assert.ok(graph.edges.some((edge) => edge.label === "No"));
+});
+
+test("strategy flow marks unsupported control flow as partial rather than guessing", () => {
+  const graph = analyzeStrategyFlow(`export function createStrategy(): BacktestStrategy {
+    return {
+      update(_values, context) {
+        while (context.index > 10) {
+          return [];
+        }
+        return [];
+      },
+      applyOldState() {},
+      getOldState() { return null; },
+    };
+  }`);
+
+  assert.equal(graph.status, "partial");
+  assert.ok(graph.nodes.some((node) => node.kind === "unsupported"));
+  assert.ok(graph.warnings.some((warning) => warning.includes("parcial")));
+});
+
+test("strategy flow returns a useful partial graph for invalid TypeScript", () => {
+  const graph = analyzeStrategyFlow("export function createStrategy( {");
+
+  assert.equal(graph.status, "partial");
+  assert.ok(graph.warnings.some((warning) => warning.includes("sintaxis TypeScript")));
+  assert.ok(graph.nodes.some((node) => node.kind === "unsupported"));
+});
+
+test("strategy flow recognizes concise no-order update functions", () => {
+  const graph = analyzeStrategyFlow(`export function createStrategy(): BacktestStrategy {
+    return {
+      update: () => [],
+      applyOldState: () => {},
+      getOldState: () => null,
+    };
+  }`);
+
+  assert.equal(graph.status, "complete");
+  assert.ok(graph.nodes.some((node) => node.kind === "end" && node.label === "Fin: sin orden"));
+  assert.ok(!graph.nodes.some((node) => node.label === "Fin de la evaluación"));
+});
+
+test("strategy flow does not guess among conditional factory returns", () => {
+  const graph = analyzeStrategyFlow(`export function createStrategy(): BacktestStrategy {
+    if (Math.random() > 0.5) {
+      return { update() { return []; } } as BacktestStrategy;
+    }
+    return { update() { return []; } } as BacktestStrategy;
+  }`);
+
+  assert.equal(graph.status, "partial");
+  assert.ok(graph.warnings.some((warning) => warning.includes("update()")));
+});
+````
+
+## File: src/workspace/strategy-flow.ts
+````typescript
+import { createHash } from "node:crypto";
+import { parse } from "@babel/parser";
+import * as t from "@babel/types";
+
+export type StrategyFlowNodeKind =
+  | "start"
+  | "decision"
+  | "action"
+  | "order"
+  | "end"
+  | "unsupported";
+
+export interface StrategyFlowNode {
+  id: string;
+  kind: StrategyFlowNodeKind;
+  label: string;
+  source_line?: number;
+}
+
+export interface StrategyFlowEdge {
+  from: string;
+  to: string;
+  label?: string;
+}
+
+export interface StrategyFlowGraph {
+  version: 1;
+  source_hash: string;
+  status: "complete" | "partial";
+  entry: string;
+  nodes: StrategyFlowNode[];
+  edges: StrategyFlowEdge[];
+  warnings: string[];
+}
+
+interface ExitPort {
+  nodeId: string;
+  label?: string;
+}
+
+const MAX_GRAPH_NODES = 200;
+const MAX_GRAPH_EDGES = 1_000;
+const MAX_LABEL_LENGTH = 280;
+
+/**
+ * Extract a conservative control-flow outline from a strategy without
+ * evaluating user code. Unknown statement kinds are represented explicitly.
+ */
+export function analyzeStrategyFlow(source: string): StrategyFlowGraph {
+  const graph: StrategyFlowGraph = {
+    version: 1,
+    source_hash: createHash("sha256").update(source, "utf8").digest("hex"),
+    status: "complete",
+    entry: "n0",
+    nodes: [],
+    edges: [],
+    warnings: [],
+  };
+  let nextId = 0;
+  let limitNodeId: string | null = null;
+  let edgeLimitWarningAdded = false;
+  const start = addNode("start", "Evaluar estrategia por vela");
+  graph.entry = start;
+
+  let file: t.File;
+  try {
+    file = parse(source, {
+      sourceType: "module",
+      plugins: ["typescript"],
+    });
+  } catch (error) {
+    const line =
+      typeof error === "object" &&
+      error !== null &&
+      "loc" in error &&
+      typeof error.loc === "object" &&
+      error.loc !== null &&
+      "line" in error.loc &&
+      typeof error.loc.line === "number"
+        ? error.loc.line
+        : undefined;
+    addWarning(
+      `No se pudo analizar la sintaxis TypeScript${line ? ` cerca de la línea ${line}` : ""}.`,
+    );
+    const unsupported = addNode(
+      "unsupported",
+      "No se pudo analizar el código de la estrategia",
+    );
+    connect([{ nodeId: start }], unsupported);
+    addNodeAndConnect("end", "Fin", unsupported);
+    return graph;
+  }
+
+  const updateBody = findUpdateBody(file);
+  if (!updateBody) {
+    addWarning("No se encontró createStrategy().update() con un cuerpo analizable.");
+    const unsupported = addNode(
+      "unsupported",
+      "No se encontró la función update()",
+    );
+    connect([{ nodeId: start }], unsupported);
+    addNodeAndConnect("end", "Fin", unsupported);
+    return graph;
+  }
+
+  const entryWork = addNode(
+    "action",
+    "Leer indicadores, vela y contexto de cartera",
+    updateBody[0],
+  );
+  connect([{ nodeId: start }], entryWork);
+  const exits = compileStatements(updateBody, [{ nodeId: entryWork }]);
+  if (exits.length > 0) {
+    const end = addNode("end", "Fin de la evaluación");
+    connect(exits, end);
+  }
+
+  return graph;
+
+  function addNode(
+    kind: StrategyFlowNodeKind,
+    label: string,
+    sourceNode?: t.Node,
+  ): string {
+    if (graph.nodes.length >= MAX_GRAPH_NODES - 1) {
+      graph.status = "partial";
+      if (!limitNodeId) {
+        limitNodeId = `n${nextId++}`;
+        graph.nodes.push({
+          id: limitNodeId,
+          kind: "unsupported",
+          label: "Se alcanzó el límite de detalle del diagrama",
+        });
+        graph.warnings.push(`El diagrama se limitó a ${MAX_GRAPH_NODES} nodos.`);
+      }
+      return limitNodeId;
+    }
+
+    const id = `n${nextId++}`;
+    graph.nodes.push({
+      id,
+      kind,
+      label: shorten(label),
+      ...(sourceNode?.loc ? { source_line: sourceNode.loc.start.line } : {}),
+    });
+    return id;
+  }
+
+  function connect(ports: ExitPort[], to: string): void {
+    for (const port of ports) {
+      if (graph.edges.length >= MAX_GRAPH_EDGES) {
+        graph.status = "partial";
+        if (!edgeLimitWarningAdded) {
+          edgeLimitWarningAdded = true;
+          graph.warnings.push(
+            `El diagrama se limitó a ${MAX_GRAPH_EDGES} conexiones.`,
+          );
+        }
+        break;
+      }
+      graph.edges.push({
+        from: port.nodeId,
+        to,
+        ...(port.label ? { label: port.label } : {}),
+      });
+    }
+  }
+
+  function addWarning(message: string): void {
+    graph.status = "partial";
+    if (!graph.warnings.includes(message)) graph.warnings.push(message);
+  }
+
+  function addNodeAndConnect(
+    kind: StrategyFlowNodeKind,
+    label: string,
+    from: string,
+  ): void {
+    const id = addNode(kind, label);
+    connect([{ nodeId: from }], id);
+  }
+
+  function compileStatements(
+    statements: readonly t.Statement[],
+    incoming: ExitPort[],
+  ): ExitPort[] {
+    let exits = incoming;
+    for (const statement of statements) {
+      if (exits.length === 0) break;
+
+      if (t.isIfStatement(statement)) {
+        const decision = addNode(
+          "decision",
+          nodeText(source, statement.test),
+          statement.test,
+        );
+        connect(exits, decision);
+        const trueExits = compileBranch(statement.consequent, {
+          nodeId: decision,
+          label: "Sí",
+        });
+        const falseExits = statement.alternate
+          ? compileBranch(statement.alternate, {
+              nodeId: decision,
+              label: "No",
+            })
+          : [{ nodeId: decision, label: "No" }];
+        exits = [...trueExits, ...falseExits];
+        continue;
+      }
+
+      if (t.isReturnStatement(statement)) {
+        exits = compileReturn(statement, exits);
+        continue;
+      }
+
+      if (t.isBlockStatement(statement)) {
+        exits = compileStatements(statement.body, exits);
+        continue;
+      }
+
+      if (t.isExpressionStatement(statement)) {
+        const expression = statement.expression;
+        const isStateMutation =
+          t.isAssignmentExpression(expression) || t.isUpdateExpression(expression);
+        const node = addNode(
+          isStateMutation ? "action" : "unsupported",
+          isStateMutation
+            ? `Actualizar estado: ${nodeText(source, expression)}`
+            : `Expresión: ${nodeText(source, expression)}`,
+          statement,
+        );
+        connect(exits, node);
+        if (!isStateMutation) {
+          addWarning(
+            "Hay expresiones que se muestran como pasos opacos; no se ejecutan durante el análisis.",
+          );
+        }
+        exits = [{ nodeId: node }];
+        continue;
+      }
+
+      if (t.isVariableDeclaration(statement)) {
+        const node = addNode(
+          "action",
+          `Calcular: ${nodeText(source, statement)}`,
+          statement,
+        );
+        connect(exits, node);
+        exits = [{ nodeId: node }];
+        continue;
+      }
+
+      const node = addNode(
+        "unsupported",
+        `Construcción no desglosada: ${nodeText(source, statement)}`,
+        statement,
+      );
+      connect(exits, node);
+      addWarning(
+        "Una o más construcciones TypeScript no se desglosaron; el diagrama es parcial.",
+      );
+      exits = [{ nodeId: node }];
+    }
+    return exits;
+  }
+
+  function compileBranch(
+    branch: t.Statement,
+    from: ExitPort,
+  ): ExitPort[] {
+    if (t.isBlockStatement(branch)) {
+      return compileStatements(branch.body, [from]);
+    }
+    return compileStatements([branch], [from]);
+  }
+
+  function compileReturn(
+    statement: t.ReturnStatement,
+    incoming: ExitPort[],
+  ): ExitPort[] {
+    const expression = statement.argument;
+    const orders = expression ? extractOrders(expression) : [];
+    if (orders.length > 0) {
+      const order = addNode("order", orders.join("\n"), statement);
+      connect(incoming, order);
+      return [];
+    }
+
+    const isEmptyArray =
+      expression && t.isArrayExpression(expression) && expression.elements.length === 0;
+    const isUndefined =
+      expression === null ||
+      (t.isIdentifier(expression) && expression.name === "undefined");
+    const kind = isEmptyArray || isUndefined ? "end" : "unsupported";
+    const label =
+      kind === "end"
+        ? "Fin: sin orden"
+        : `Retorno dinámico: ${expression ? nodeText(source, expression) : "return"}`;
+    const terminal = addNode(kind, label, statement);
+    connect(incoming, terminal);
+    if (kind === "unsupported") {
+      addWarning(
+        "Hay retornos dinámicos cuyo resultado no se puede determinar estáticamente.",
+      );
+    }
+    return [];
+  }
+
+  function extractOrders(expression: t.Expression): string[] {
+    const elements = t.isArrayExpression(expression)
+      ? expression.elements
+      : [expression];
+    const orders: string[] = [];
+    for (const element of elements) {
+      if (!element) continue;
+      if (t.isSpreadElement(element)) {
+        orders.push("Emitir orden dinámica (spread)");
+        addWarning("Se encontró una orden dinámica que no se pudo desglosar.");
+        continue;
+      }
+      if (!t.isObjectExpression(element)) {
+        orders.push(`Emitir orden dinámica: ${nodeText(source, element)}`);
+        addWarning("Se encontró una orden dinámica que no se pudo desglosar.");
+        continue;
+      }
+
+      const fields = new Map<string, t.Expression>();
+      for (const property of element.properties) {
+        if (t.isSpreadElement(property)) {
+          addWarning("Una orden contiene propiedades dinámicas no desglosadas.");
+          continue;
+        }
+        if (!t.isObjectProperty(property) || property.computed) continue;
+        const name = propertyName(property.key);
+        if (name && t.isExpression(property.value)) {
+          fields.set(name, property.value);
+        }
+      }
+      if (staticValue(fields.get("kind")) !== "order") continue;
+
+      const orderFields: Array<[string, t.Expression | undefined]> = [
+        ["Acción", fields.get("action") ?? fields.get("effect")],
+        ["Posición", fields.get("positionSide") ?? fields.get("side")],
+        ["Tipo", fields.get("type")],
+        ["Timeframe", fields.get("timeframe")],
+        ["Stop loss %", fields.get("stopLossPercent")],
+        ["Capital %", fields.get("cashFraction") ?? fields.get("notionalFraction")],
+      ];
+      const values = orderFields
+        .filter((entry): entry is [string, t.Expression] => Boolean(entry[1]))
+        .map(([label, value]) => `${label}: ${expressionValue(value)}`);
+      orders.push(`Emitir orden\n${values.join(" · ") || "detalles dinámicos"}`);
+    }
+    return orders;
+  }
+
+  function expressionValue(expression: t.Expression): string {
+    if (t.isArrowFunctionExpression(expression) || t.isFunctionExpression(expression)) {
+      return "dinámico";
+    }
+    return shorten(nodeText(source, expression), 100);
+  }
+}
+
+function findUpdateBody(file: t.File): t.Statement[] | null {
+  let factory: t.FunctionDeclaration | null = null;
+  for (const statement of file.program.body) {
+    const declaration = t.isExportNamedDeclaration(statement)
+      ? statement.declaration
+      : statement;
+    if (
+      declaration &&
+      t.isFunctionDeclaration(declaration) &&
+      declaration.id?.name === "createStrategy"
+    ) {
+      factory = declaration;
+      break;
+    }
+  }
+  if (!factory?.body) return null;
+
+  const returned = findFactoryReturn(factory.body.body);
+  if (!returned || !t.isObjectExpression(returned)) return null;
+  const update = returned.properties.find((property) => {
+    if (t.isObjectMethod(property)) return propertyName(property.key) === "update";
+    return (
+      t.isObjectProperty(property) &&
+      !property.computed &&
+      propertyName(property.key) === "update"
+    );
+  });
+  if (!update) return null;
+  if (t.isObjectMethod(update)) return update.body.body;
+  if (
+    t.isObjectProperty(update) &&
+    (t.isArrowFunctionExpression(update.value) ||
+      t.isFunctionExpression(update.value))
+  ) {
+    return t.isBlockStatement(update.value.body)
+      ? update.value.body.body
+      : [t.returnStatement(update.value.body)];
+  }
+  return null;
+}
+
+function findFactoryReturn(
+  statements: readonly t.Statement[],
+): t.Expression | null {
+  for (const statement of statements) {
+    if (t.isReturnStatement(statement) && statement.argument) {
+      return statement.argument;
+    }
+    // Permit closure setup, but do not guess which strategy object a
+    // conditional or other control-flow construct will return.
+    if (
+      t.isVariableDeclaration(statement) ||
+      t.isFunctionDeclaration(statement) ||
+      t.isEmptyStatement(statement)
+    ) {
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
+function propertyName(key: t.Expression | t.Identifier | t.PrivateName): string | null {
+  if (t.isIdentifier(key)) return key.name;
+  if (t.isStringLiteral(key)) return key.value;
+  if (t.isNumericLiteral(key)) return String(key.value);
+  return null;
+}
+
+function staticValue(expression: t.Expression | undefined): string | null {
+  if (expression && t.isStringLiteral(expression)) return expression.value;
+  if (
+    expression &&
+    t.isTemplateLiteral(expression) &&
+    expression.expressions.length === 0
+  ) {
+    return expression.quasis[0]?.value.cooked ?? null;
+  }
+  return null;
+}
+
+function nodeText(source: string, node: t.Node): string {
+  return source.slice(node.start ?? 0, node.end ?? 0);
+}
+
+function shorten(value: string, limit = MAX_LABEL_LENGTH): string {
+  const normalized = value.replace(/\s+/g, " ").trim();
+  return normalized.length > limit
+    ? `${normalized.slice(0, limit - 1)}…`
+    : normalized;
 }
 ````
 
@@ -13015,6 +13777,8 @@ Public License instead of this License.  But first, please read
     "repomix": "^1.19.0"
   },
   "dependencies": {
+    "@babel/parser": "^8.1.9",
+    "@babel/types": "^8.1.8",
     "@nats-io/jetstream": "^3.5.0",
     "@nats-io/nats-core": "^3.5.0",
     "@nats-io/transport-node": "^3.5.0",
