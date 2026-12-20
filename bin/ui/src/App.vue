@@ -1454,12 +1454,6 @@ watch(
   { deep: true },
 );
 
-const priceFormatter = new Intl.NumberFormat("en-US", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
-const lastPrice = computed(() => store.lastBar?.close);
 const animationIsPaused = computed(
   () => store.isAnimating && store.animationPaused,
 );
@@ -1510,9 +1504,6 @@ const finishProgressValue = computed(() =>
 const finishProgressLabel = computed(
   () =>
     `${integerFormatter.format(finishProgressValue.value)} / ${integerFormatter.format(store.barCount)}`,
-);
-const lastPriceLabel = computed(() =>
-  lastPrice.value == null ? "—" : priceFormatter.format(lastPrice.value),
 );
 const showWelcome = computed(() => store.view?.status === "idle");
 const showInitialLoading = computed(
@@ -1890,11 +1881,6 @@ watch(timeframeRemovalOpen, (open) => {
           <div class="header-stat app-heading">
             <span>Asset</span>
             <h1>{{ store.symbol ?? "Connecting to Master" }}</h1>
-          </div>
-
-          <div class="header-stat last-price">
-            <span>Price</span>
-            <strong>{{ lastPriceLabel }}</strong>
           </div>
 
           <USeparator
@@ -3118,11 +3104,6 @@ watch(timeframeRemovalOpen, (open) => {
   white-space: nowrap;
 }
 
-.last-price {
-  flex: 0 0 72px;
-  white-space: nowrap;
-}
-
 .header-stat-bars {
   flex: 0 0 92px;
   min-width: 0;
@@ -3134,11 +3115,6 @@ watch(timeframeRemovalOpen, (open) => {
 
 .header-stat-bars strong {
   font-size: 0.72rem;
-}
-
-.last-price strong {
-  color: var(--color-up);
-  font-variant-numeric: tabular-nums;
 }
 
 .app-toolbar {
@@ -3671,10 +3647,6 @@ watch(timeframeRemovalOpen, (open) => {
     flex: 1 1 0;
   }
 
-  .last-price {
-    flex: 0 1 64px;
-  }
-
   .replay-button {
     min-width: 40px;
     min-height: 26px;
@@ -3722,7 +3694,6 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 @media (max-width: 380px) {
-  .last-price,
   .header-info-separator {
     display: none;
   }

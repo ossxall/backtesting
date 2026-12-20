@@ -284,8 +284,7 @@ by background tone and a faint border.
   `28px 18px`; header side padding is 9 px; app header stays 44 px and replay
   bar grows to 64 px. Reduce toolbar gaps to 6 px, hide action and aggregator
   text labels, compact replay controls, and allow them to wrap.
-- **At 380 px and below:** hide the market last-price field and its adjacent
-  separator.
+- **At 380 px and below:** hide the header information separator.
 - **At viewport heights of 560 px and below:** header and replay rows become
   40 px.
 - Preserve the desktop data hierarchy on small screens; remove secondary
