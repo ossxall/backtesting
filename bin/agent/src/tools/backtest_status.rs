@@ -9,6 +9,13 @@ use crate::config::MasterConfig;
 pub struct CurrentBacktestState {
     pub summary: String,
     pub configured_timeframes: Option<Vec<String>>,
+    pub configured_indicators: Option<Vec<ConfiguredIndicator>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfiguredIndicator {
+    pub name: String,
+    pub timeframe: String,
 }
 
 /// Recognize direct status questions so they are answered locally instead of
@@ -18,6 +25,37 @@ pub fn is_status_request(message: &str) -> bool {
         .to_lowercase()
         .replace(['?', '¿', '!', '¡', '.', ',', ':', ';'], " ");
     let words: Vec<&str> = normalized.split_whitespace().collect();
+    let asks_which_indicators = words.windows(2).any(|pair| {
+        matches!(
+            pair,
+            ["que", "indicadores"]
+                | ["qué", "indicadores"]
+                | ["cuales", "indicadores"]
+                | ["cuáles", "indicadores"]
+                | ["which", "indicators"]
+                | ["what", "indicators"]
+        )
+    });
+    let refers_to_current_state = words.iter().any(|word| {
+        matches!(
+            *word,
+            "actual"
+                | "actualmente"
+                | "activo"
+                | "activos"
+                | "configurado"
+                | "configurados"
+                | "current"
+                | "active"
+                | "configured"
+                | "backtest"
+                | "backtesting"
+        )
+    });
+    if asks_which_indicators && refers_to_current_state {
+        return true;
+    }
+
     if words.is_empty()
         || words.iter().any(|word| {
             matches!(
@@ -114,6 +152,7 @@ pub async fn read_current(config: &MasterConfig, locale: &str) -> Result<Current
         .context("Master returned invalid playback settings")?;
 
     let configured_timeframes = configured_timeframes(&snapshot);
+    let configured_indicators = configured_indicators(&snapshot);
     let mut summary = format_snapshot(&snapshot, &playback, locale)?;
     if let Some(timeframes) = &configured_timeframes {
         let label = if locale.to_lowercase().starts_with("es") {
@@ -123,11 +162,74 @@ pub async fn read_current(config: &MasterConfig, locale: &str) -> Result<Current
         };
         summary.push_str(&format!(" {label}: {}.", timeframes.join(", ")));
     }
+    if snapshot.get("engine_state").is_some_and(Value::is_object) {
+        summary.push(' ');
+        summary.push_str(&format_configured_indicators(
+            configured_indicators.as_deref(),
+            locale,
+        ));
+    }
 
     Ok(CurrentBacktestState {
         summary,
         configured_timeframes,
+        configured_indicators,
     })
+}
+
+fn configured_indicators(snapshot: &Value) -> Option<Vec<ConfiguredIndicator>> {
+    let entries = snapshot
+        .pointer("/engine_state/indicator/configuredIndicators")?
+        .as_array()?;
+    let mut indicators = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry.get("name")?.as_str()?.trim();
+        let timeframe = entry.get("timeframe")?.as_str()?.trim();
+        if name.is_empty() || timeframe.is_empty() {
+            return None;
+        }
+        indicators.push(ConfiguredIndicator {
+            name: name.to_owned(),
+            timeframe: timeframe.to_owned(),
+        });
+    }
+    Some(indicators)
+}
+
+fn format_configured_indicators(
+    indicators: Option<&[ConfiguredIndicator]>,
+    locale: &str,
+) -> String {
+    let spanish = locale.to_lowercase().starts_with("es");
+    match indicators {
+        Some(indicators) if indicators.is_empty() => {
+            if spanish {
+                "Indicadores configurados en la revisión activa: ninguno.".to_owned()
+            } else {
+                "Indicators configured in the active revision: none.".to_owned()
+            }
+        }
+        Some(indicators) => {
+            let entries = indicators
+                .iter()
+                .map(|indicator| format!("{} ({})", indicator.name, indicator.timeframe))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if spanish {
+                format!("Indicadores configurados en la revisión activa: {entries}.")
+            } else {
+                format!("Indicators configured in the active revision: {entries}.")
+            }
+        }
+        None => {
+            if spanish {
+                "No se pudo determinar el inventario de indicadores de la revisión activa."
+                    .to_owned()
+            } else {
+                "Could not determine the active revision's indicator inventory.".to_owned()
+            }
+        }
+    }
 }
 
 fn configured_timeframes(snapshot: &Value) -> Option<Vec<String>> {
@@ -262,6 +364,130 @@ pub fn timeframe_clarification(
             "The {requested} timeframe isn't configured in the current backtest ({available}). Would you like to configure it, or should I use one of the available timeframes?"
         )
     })
+}
+
+pub fn ema_clarification(
+    locale: &str,
+    message: &str,
+    current_state: Option<&CurrentBacktestState>,
+) -> Option<String> {
+    if !requests_ema(message) {
+        return None;
+    }
+
+    let spanish = locale.to_lowercase().starts_with("es");
+    let requested = requested_timeframes(message);
+    let Some(state) = current_state else {
+        return Some(if spanish {
+            "No pude consultar el inventario de indicadores del backtest actual, así que no puedo confirmar que las EMAs solicitadas existan. ¿Quieres que primero revise o configure los indicadores?"
+                .to_owned()
+        } else {
+            "I couldn't check the current backtest's indicator inventory, so I can't confirm the requested EMAs exist. Would you like me to check or configure the indicators first?"
+                .to_owned()
+        });
+    };
+    let Some(indicators) = state.configured_indicators.as_ref() else {
+        return Some(if spanish {
+            "No pude determinar qué indicadores están configurados en la revisión activa; no voy a proponer una estrategia que pueda referenciar indicadores inexistentes. ¿Quieres que revisemos primero los indicadores?"
+                .to_owned()
+        } else {
+            "I couldn't determine which indicators are configured in the active revision, so I won't propose a strategy that may reference missing indicators. Would you like to review the indicators first?"
+                .to_owned()
+        });
+    };
+
+    let ema_indicators: Vec<_> = indicators
+        .iter()
+        .filter(|indicator| is_ema_name(&indicator.name))
+        .collect();
+    let missing_timeframes: Vec<_> = if requested.is_empty() {
+        if ema_indicators.is_empty() {
+            vec![]
+        } else {
+            return None;
+        }
+    } else {
+        requested
+            .iter()
+            .filter(|timeframe| {
+                !ema_indicators
+                    .iter()
+                    .any(|indicator| &indicator.timeframe == *timeframe)
+            })
+            .cloned()
+            .collect()
+    };
+    if !requested.is_empty() && missing_timeframes.is_empty() {
+        return None;
+    }
+
+    let configured = if indicators.is_empty() {
+        if spanish {
+            "No hay indicadores configurados en la revisión activa.".to_owned()
+        } else {
+            "There are no indicators configured in the active revision.".to_owned()
+        }
+    } else {
+        let available = indicators
+            .iter()
+            .map(|indicator| format!("{} ({})", indicator.name, indicator.timeframe))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if spanish {
+            format!("Indicadores configurados actualmente: {available}.")
+        } else {
+            format!("Currently configured indicators: {available}.")
+        }
+    };
+    let unavailable = if missing_timeframes.is_empty() {
+        if spanish {
+            "en los indicadores activos del backtest actual".to_owned()
+        } else {
+            "in the active indicators of the current backtest".to_owned()
+        }
+    } else {
+        if spanish {
+            format!("en el timeframe {}", missing_timeframes.join(", "))
+        } else {
+            format!("in the {} timeframe", missing_timeframes.join(", "))
+        }
+    };
+    Some(if spanish {
+        format!(
+            "{configured} No encuentro EMAs disponibles {unavailable}, así que no debo generar una estrategia que las use como si existieran. ¿Quieres que primero cree y active las EMAs necesarias?"
+        )
+    } else {
+        format!(
+            "{configured} I can't find EMAs available {unavailable}, so I shouldn't generate a strategy that assumes they exist. Would you like me to create and activate the required EMAs first?"
+        )
+    })
+}
+
+fn requests_ema(message: &str) -> bool {
+    let normalized = normalize_text(message);
+    normalized
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .any(|token| matches!(token, "ema" | "emas"))
+        || normalized.contains("exponential moving average")
+        || normalized.contains("media exponencial")
+        || normalized.contains("medias exponenciales")
+}
+
+fn is_ema_name(name: &str) -> bool {
+    let normalized = normalize_text(name);
+    normalized.contains("ema")
+        || normalized.contains("exponential moving average")
+        || normalized.contains("media exponencial")
+}
+
+fn normalize_text(value: &str) -> String {
+    value
+        .to_lowercase()
+        .replace('á', "a")
+        .replace('é', "e")
+        .replace('í', "i")
+        .replace('ó', "o")
+        .replace('ú', "u")
 }
 
 fn format_snapshot(snapshot: &Value, playback: &Value, locale: &str) -> Result<String> {
@@ -500,6 +726,10 @@ mod tests {
         assert!(is_status_request("How is the backtest doing?"));
         assert!(is_status_request("¿Qué tal va?"));
         assert!(is_status_request("¿Cómo está el backtest ahora?"));
+        assert!(is_status_request(
+            "¿Qué indicadores tiene actualmente el backtest?"
+        ));
+        assert!(is_status_request("Which indicators are active?"));
         assert!(!is_status_request("Añade un indicador RSI"));
         assert!(!is_status_request("Show me progress on the RSI indicator"));
     }
@@ -536,12 +766,77 @@ mod tests {
         let state = CurrentBacktestState {
             summary: "Backtest active".to_owned(),
             configured_timeframes: Some(vec!["1m".to_owned(), "30m".to_owned()]),
+            configured_indicators: Some(vec![]),
         };
         let question = timeframe_clarification("es", &["50m".to_owned()], Some(&state)).unwrap();
 
         assert!(question.contains("50m"));
         assert!(question.contains("¿Quieres"));
         assert!(!question.contains("pasó la validación"));
+    }
+
+    #[test]
+    fn reads_current_revision_indicator_names_and_timeframes() {
+        let snapshot = json!({
+            "engine_state": {
+                "indicator": {
+                    "configuredIndicators": [
+                        {"name": "EMA 20", "timeframe": "30m"},
+                        {"name": "EMA 50", "timeframe": "30m"}
+                    ]
+                }
+            }
+        });
+        assert_eq!(
+            configured_indicators(&snapshot),
+            Some(vec![
+                ConfiguredIndicator {
+                    name: "EMA 20".to_owned(),
+                    timeframe: "30m".to_owned(),
+                },
+                ConfiguredIndicator {
+                    name: "EMA 50".to_owned(),
+                    timeframe: "30m".to_owned(),
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn strategy_ema_request_gets_feedback_when_emas_are_not_active() {
+        let state = CurrentBacktestState {
+            summary: "No indicators".to_owned(),
+            configured_timeframes: Some(vec!["1m".to_owned(), "30m".to_owned()]),
+            configured_indicators: Some(vec![]),
+        };
+        let question = ema_clarification(
+            "es",
+            "Diseña una estrategia básica con las EMAs del timeframe 30m",
+            Some(&state),
+        )
+        .unwrap();
+        assert!(question.contains("No hay indicadores configurados"));
+        assert!(question.contains("30m"));
+        assert!(question.contains("¿Quieres"));
+    }
+
+    #[test]
+    fn allows_ema_strategy_when_requested_timeframe_is_active() {
+        let state = CurrentBacktestState {
+            summary: "Two active EMAs".to_owned(),
+            configured_timeframes: Some(vec!["1m".to_owned(), "30m".to_owned()]),
+            configured_indicators: Some(vec![
+                ConfiguredIndicator {
+                    name: "EMA 20".to_owned(),
+                    timeframe: "30m".to_owned(),
+                },
+                ConfiguredIndicator {
+                    name: "EMA 50".to_owned(),
+                    timeframe: "30m".to_owned(),
+                },
+            ]),
+        };
+        assert!(ema_clarification("es", "estrategia con las EMAs en 30m", Some(&state)).is_none());
     }
 
     #[test]

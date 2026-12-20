@@ -17,6 +17,7 @@ export interface IndicatorValue {
 
 export interface IndicatorState {
   version: 2;
+  configuredIndicators?: Array<{ name: string; timeframe: string }>;
   latestByIndicatorAndTimeframe: Record<string, Record<string, IndicatorValue>>;
   updaterStates: Record<string, unknown>;
 }
@@ -116,6 +117,10 @@ export class Indicators {
   getOldState(): IndicatorState {
     return {
       version: 2,
+      configuredIndicators: [...this.timeframesByIndicator].flatMap(
+        ([name, timeframes]) =>
+          [...timeframes].map((timeframe) => ({ name, timeframe })),
+      ),
       latestByIndicatorAndTimeframe: structuredClone(
         this.latestByIndicatorAndTimeframe,
       ),

@@ -226,6 +226,15 @@ pub async fn run(
                 ) {
                     return Ok(message_outcome(question));
                 }
+                if request.editor_snapshot.as_ref().is_some_and(|snapshot| {
+                    source_kind_for_snapshot(&snapshot.files) == Some(SourceKind::Strategy)
+                }) && let Some(question) = backtest_status::ema_clarification(
+                    &request.locale,
+                    &request.message,
+                    current_backtest.as_ref(),
+                ) {
+                    return Ok(message_outcome(question));
+                }
                 run_generation(
                     &config,
                     &store,
@@ -271,6 +280,34 @@ fn message_outcome(message: String) -> WorkflowOutcome {
         result: Some(json!({"kind": "message", "message": message})),
         error: None,
     }
+}
+
+fn generation_backtest_context(state: &CurrentBacktestState) -> String {
+    let timeframes = state.configured_timeframes.as_ref().map_or_else(
+        || "Configured indicator timeframes are unknown.".to_owned(),
+        |timeframes| {
+            format!(
+                "Configured indicator timeframes: {}.",
+                timeframes.join(", ")
+            )
+        },
+    );
+    let indicators = state.configured_indicators.as_ref().map_or_else(
+        || "The active revision's indicator inventory is unknown.".to_owned(),
+        |indicators| {
+            if indicators.is_empty() {
+                "Indicators configured in the active revision: none.".to_owned()
+            } else {
+                let entries = indicators
+                    .iter()
+                    .map(|indicator| format!("{} ({})", indicator.name, indicator.timeframe))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("Indicators configured in the active revision: {entries}.")
+            }
+        },
+    );
+    format!("{timeframes} {indicators}")
 }
 
 async fn run_playback(
@@ -621,16 +658,7 @@ async fn run_generation(
             locale.clone(),
             current_backtest.map_or_else(
                 || "The current backtest state could not be queried.".to_owned(),
-                |state| match &state.configured_timeframes {
-                    Some(timeframes) => format!(
-                        "Configured indicator timeframes: {}.",
-                        timeframes.join(", ")
-                    ),
-                    None => {
-                        "The current state was queried, but its configured timeframes are unavailable."
-                            .to_owned()
-                    }
-                },
+                generation_backtest_context,
             ),
             message.clone(),
             request.conversation_history.clone(),
@@ -1167,6 +1195,24 @@ mod tests {
                 .iter()
                 .any(|error| error == NON_PROPOSAL_REPAIR_FEEDBACK)
         );
+    }
+
+    #[test]
+    fn generation_context_includes_indicator_inventory_without_market_or_portfolio_data() {
+        let state = CurrentBacktestState {
+            summary: "close 123.45; cash 10,000".to_owned(),
+            configured_timeframes: Some(vec!["1m".to_owned(), "30m".to_owned()]),
+            configured_indicators: Some(vec![crate::tools::backtest_status::ConfiguredIndicator {
+                name: "EMA 20".to_owned(),
+                timeframe: "30m".to_owned(),
+            }]),
+        };
+        let context = generation_backtest_context(&state);
+
+        assert!(context.contains("30m"));
+        assert!(context.contains("EMA 20 (30m)"));
+        assert!(!context.contains("123.45"));
+        assert!(!context.contains("10,000"));
     }
 
     #[test]
