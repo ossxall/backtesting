@@ -1017,6 +1017,50 @@ test("continues incrementally when the source array is append-only extended", ()
   });
 });
 
+test("rebuilds when a same-length source array replaces historical values", () => {
+  const original = [
+    bar(0, 10, 12, 9, 11, 2),
+    bar(60, 11, 14, 10, 13, 3),
+  ];
+  const tracker = new FormingCandleTracker();
+  tracker.at(original, 1, "5m");
+
+  // Keep the last object so an append-only check based only on that object
+  // would incorrectly reuse the cached aggregate.
+  const corrected = [bar(0, 20, 22, 19, 21, 4), original[1]!];
+  assert.deepEqual(tracker.at(corrected, 1, "5m"), {
+    time: 0,
+    open: 20,
+    high: 22,
+    low: 10,
+    close: 13,
+    volume: 7,
+  });
+});
+
+test("rebuilds an extended source when a bar in the forming bucket changes", () => {
+  const original = [
+    bar(0, 10, 12, 9, 11, 2),
+    bar(60, 11, 14, 10, 13, 3),
+  ];
+  const tracker = new FormingCandleTracker();
+  tracker.at(original, 1, "5m");
+
+  const corrected = [
+    bar(0, 20, 22, 19, 21, 4),
+    original[1]!,
+    bar(120, 13, 15, 12, 14, 5),
+  ];
+  assert.deepEqual(tracker.at(corrected, 2, "5m"), {
+    time: 0,
+    open: 20,
+    high: 22,
+    low: 10,
+    close: 14,
+    volume: 12,
+  });
+});
+
 test("uses observed bars only and accepts second-based timeframes", () => {
   const tracker = new FormingCandleTracker();
   const source = [
@@ -1080,12 +1124,14 @@ export function timeframeDurationSeconds(timeframe: string): number | null {
 
 /**
  * Incrementally builds the OHLCV bar for the bucket containing a display
- * cursor. Only source bars at or before that cursor are included.
+ * cursor. Only source bars at or before that cursor are included. Source bars
+ * are treated as immutable; corrections should be provided in a new array.
  */
 export class FormingCandleTracker {
   #source: readonly OhlcvBar[] | null = null;
   #sourceLength = 0;
   #lastSourceBar: OhlcvBar | null = null;
+  #currentSourceBars: Array<{ index: number; bar: OhlcvBar }> = [];
   #lastIndex = -1;
   #durationSeconds = 0;
   #bucketStart: number | null = null;
@@ -1118,6 +1164,7 @@ export class FormingCandleTracker {
       this.#current !== null;
 
     let current = canContinue ? { ...this.#current! } : null;
+    const currentSourceBars = canContinue ? this.#currentSourceBars : [];
     const firstIndex = canContinue
       ? this.#lastIndex + 1
       : lowerBoundTime(source, bucketStart);
@@ -1126,6 +1173,7 @@ export class FormingCandleTracker {
       const bar = source[index];
       if (!bar || bar.time < bucketStart) continue;
 
+      currentSourceBars.push({ index, bar: { ...bar } });
       if (current === null) {
         current = {
           time: bucketStart,
@@ -1149,6 +1197,7 @@ export class FormingCandleTracker {
     this.#source = source;
     this.#sourceLength = source.length;
     this.#lastSourceBar = source.at(-1) ?? null;
+    this.#currentSourceBars = currentSourceBars;
     this.#lastIndex = cursor;
     this.#durationSeconds = durationSeconds;
     this.#bucketStart = bucketStart;
@@ -1162,6 +1211,7 @@ export class FormingCandleTracker {
     this.#source = null;
     this.#sourceLength = 0;
     this.#lastSourceBar = null;
+    this.#currentSourceBars = [];
     this.#lastIndex = -1;
     this.#durationSeconds = 0;
     this.#bucketStart = null;
@@ -1169,17 +1219,41 @@ export class FormingCandleTracker {
   }
 
   #hasSameSourcePrefix(source: readonly OhlcvBar[]): boolean {
-    if (source === this.#source) return true;
+    if (source === this.#source && source.length === this.#sourceLength) {
+      return true;
+    }
     if (
       this.#sourceLength === 0 ||
-      source.length < this.#sourceLength ||
+      source.length <= this.#sourceLength ||
       this.#lastSourceBar === null
     ) {
       return false;
     }
 
-    return source[this.#sourceLength - 1] === this.#lastSourceBar;
+    if (source[this.#sourceLength - 1] !== this.#lastSourceBar) return false;
+
+    // The accumulator only depends on source bars in its active bucket.
+    // Validate those bars when a new page/array arrives, without rescanning
+    // the entire loaded history.
+    return this.#currentSourceBars.every(({ index, bar }) =>
+      sameBarValues(source[index], bar),
+    );
   }
+}
+
+function sameBarValues(
+  left: OhlcvBar | undefined,
+  right: OhlcvBar,
+): boolean {
+  return (
+    left !== undefined &&
+    left.time === right.time &&
+    left.open === right.open &&
+    left.high === right.high &&
+    left.low === right.low &&
+    left.close === right.close &&
+    left.volume === right.volume
+  );
 }
 
 function lowerBoundTime(bars: readonly OhlcvBar[], time: number): number {
