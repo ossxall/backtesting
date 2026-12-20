@@ -18,6 +18,7 @@ import {
   Pause,
   Play,
   Plus,
+  Smartphone,
   StepBack,
   StepForward,
   X,
@@ -93,8 +94,11 @@ const aggregatorApplyBusy = ref(false);
 const workspaceReplayBusy = ref(false);
 const tradesOpen = ref(false);
 const reportModalSize = ref(DEFAULT_REPORT_MODAL_SIZE);
+const reportPocketMode = ref(false);
 const reportModalUi = computed(() => ({
-  content: `backtest-report-modal border border-border bg-background ${REPORT_MODAL_SIZE_CLASSES[reportModalSize.value]}`,
+  content: reportPocketMode.value
+    ? "backtest-report-modal w-[min(26rem,calc(100vw-1rem))] max-w-none border border-border bg-background"
+    : `backtest-report-modal border border-border bg-background ${REPORT_MODAL_SIZE_CLASSES[reportModalSize.value]}`,
   header: "min-h-0 gap-fib-4 border-b border-border px-fib-5 py-fib-4 sm:px-fib-5",
   wrapper: "min-w-0 flex-1",
   title: "w-full text-body",
@@ -373,6 +377,8 @@ function startReportModalDrag(event: PointerEvent): void {
 }
 
 function adjustReportModalSize(direction: -1 | 1): void {
+  const wasPocketMode = reportPocketMode.value;
+  reportPocketMode.value = false;
   const nextSize = Math.max(
     0,
     Math.min(
@@ -380,8 +386,16 @@ function adjustReportModalSize(direction: -1 | 1): void {
       reportModalSize.value + direction,
     ),
   );
-  if (nextSize === reportModalSize.value) return;
+  if (nextSize === reportModalSize.value) {
+    if (wasPocketMode) void nextTick(keepReportModalInViewport);
+    return;
+  }
   reportModalSize.value = nextSize;
+  void nextTick(keepReportModalInViewport);
+}
+
+function toggleReportPocketMode(): void {
+  reportPocketMode.value = !reportPocketMode.value;
   void nextTick(keepReportModalInViewport);
 }
 
@@ -2835,7 +2849,7 @@ watch(tradesOpen, (open) => {
         <UModal
           v-model:open="tradesOpen"
           title="Backtest report"
-          description="Performance summary and executions at the selected cursor."
+          description="Performance and executions at this cursor."
           :overlay="false"
           :modal="false"
           :dismissible="false"
@@ -2860,11 +2874,26 @@ watch(tradesOpen, (open) => {
               <UButton
                 type="button"
                 color="neutral"
+                :variant="reportPocketMode ? 'subtle' : 'ghost'"
+                size="xs"
+                square
+                :aria-label="
+                  reportPocketMode ? 'Disable pocket mode' : 'Enable pocket mode'
+                "
+                :aria-pressed="reportPocketMode"
+                :title="reportPocketMode ? 'Disable pocket mode' : 'Pocket mode'"
+                @click="toggleReportPocketMode"
+              >
+                <Smartphone :size="16" aria-hidden="true" />
+              </UButton>
+              <UButton
+                type="button"
+                color="neutral"
                 variant="ghost"
                 size="xs"
                 square
                 aria-label="Decrease report panel size"
-                :disabled="reportModalSize === 0"
+                :disabled="!reportPocketMode && reportModalSize === 0"
                 @click="adjustReportModalSize(-1)"
               >
                 <Minus :size="16" aria-hidden="true" />
@@ -2877,6 +2906,7 @@ watch(tradesOpen, (open) => {
                 square
                 aria-label="Increase report panel size"
                 :disabled="
+                  !reportPocketMode &&
                   reportModalSize === REPORT_MODAL_SIZE_CLASSES.length - 1
                 "
                 @click="adjustReportModalSize(1)"
@@ -2940,6 +2970,7 @@ watch(tradesOpen, (open) => {
             <BacktestReport
               v-if="currentReport"
               :report="currentReport"
+              :pocket="reportPocketMode"
             />
             <p v-else-if="!reportLoading && !reportError" class="report-loading">
               There is no confirmed state to show yet.

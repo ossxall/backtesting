@@ -28,6 +28,7 @@ interface ExecutionRow {
 
 const props = defineProps<{
   report: ConfirmedBacktestReport;
+  pocket?: boolean;
 }>();
 
 const formatter = new Intl.NumberFormat("en-US", {
@@ -196,13 +197,7 @@ const columns: TableColumn<ExecutionRow>[] = [
   {
     accessorKey: "effect",
     header: "Execution",
-    cell: ({ row }) => {
-      const effect = row.original.effect;
-      const label = effect.charAt(0).toUpperCase() + effect.slice(1);
-      const reason = row.original.reason;
-      if (!reason) return label;
-      return `${label} · ${reason === "stop-loss" ? "Stop-loss" : "Margin liquidation"}`;
-    },
+    cell: ({ row }) => formatExecutionLabel(row.original),
   },
   {
     accessorKey: "timestamp",
@@ -249,10 +244,25 @@ function formatDate(timestamp: number): string {
     timeStyle: "short",
   }).format(new Date(timestamp));
 }
+
+function formatExecutionLabel(execution: ExecutionRow): string {
+  const label =
+    execution.effect.charAt(0).toUpperCase() + execution.effect.slice(1);
+  if (!execution.reason) return label;
+  return `${label} · ${execution.reason === "stop-loss" ? "Stop-loss" : "Margin liquidation"}`;
+}
+
+function formatTradePnl(value: number | null): string {
+  if (value === null) return "—";
+  return `${value >= 0 ? "+" : ""}${formatNumber(value)} USDT`;
+}
 </script>
 
 <template>
-  <div class="backtest-report">
+  <div
+    class="backtest-report"
+    :class="{ 'backtest-report-pocket': pocket }"
+  >
     <div class="report-context">
       <span>{{ report.status.symbol ?? "—" }}</span>
       <span>
@@ -399,7 +409,57 @@ function formatDate(timestamp: number): string {
         </h3>
         <span>{{ executionRangeLabel }}</span>
       </div>
+      <div v-if="pocket" class="report-execution-cards">
+        <UCard
+          v-for="execution in paginatedExecutions"
+          :key="execution.id"
+          variant="subtle"
+          class="report-execution-card"
+          :ui="{ body: 'p-3' }"
+        >
+          <div class="report-execution-card-heading">
+            <strong>{{ execution.positionSide === "long" ? "Long" : "Short" }}</strong>
+            <span>{{ formatExecutionLabel(execution) }}</span>
+          </div>
+          <dl class="report-execution-details">
+            <div>
+              <dt>Time</dt>
+              <dd>{{ formatDate(execution.timestamp) }}</dd>
+            </div>
+            <div>
+              <dt>Strategy</dt>
+              <dd>{{ execution.strategy }}</dd>
+            </div>
+            <div>
+              <dt>Price</dt>
+              <dd>{{ formatNumber(execution.price) }} USDT</dd>
+            </div>
+            <div>
+              <dt>Quantity</dt>
+              <dd>{{ quantityFormatter.format(execution.quantity) }}</dd>
+            </div>
+            <div>
+              <dt>Realized P&amp;L</dt>
+              <dd
+                :class="
+                  execution.tradePnl === null
+                    ? ''
+                    : execution.tradePnl >= 0
+                      ? 'report-positive'
+                      : 'report-negative'
+                "
+              >
+                {{ formatTradePnl(execution.tradePnl) }}
+              </dd>
+            </div>
+          </dl>
+        </UCard>
+        <p v-if="paginatedExecutions.length === 0" class="report-empty-state">
+          No executions yet.
+        </p>
+      </div>
       <UTable
+        v-else
         :data="paginatedExecutions"
         :columns="columns"
         sticky
@@ -556,5 +616,123 @@ function formatDate(timestamp: number): string {
 .report-executions :deep(table) {
   font-size: var(--text-small);
   line-height: var(--text-small--line-height);
+}
+
+.backtest-report-pocket {
+  gap: var(--space-4);
+}
+
+.backtest-report-pocket .report-context {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.backtest-report-pocket .report-metrics {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.backtest-report-pocket .report-metrics :deep([data-slot="body"]) {
+  padding: var(--space-3);
+}
+
+.backtest-report-pocket .report-metrics p {
+  margin-bottom: var(--space-2);
+}
+
+.backtest-report-pocket .report-metrics strong {
+  display: block;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
+  overflow-wrap: anywhere;
+}
+
+.backtest-report-pocket .report-position-bar {
+  height: auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+  padding: var(--space-3);
+}
+
+.backtest-report-pocket .report-position {
+  height: auto;
+  width: 100%;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.backtest-report-pocket .report-position-detail {
+  width: 100%;
+  flex: 0 1 auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.backtest-report-pocket .report-section-heading {
+  gap: var(--space-3);
+}
+
+.backtest-report-pocket .report-execution-cards {
+  display: grid;
+  max-height: min(32vh, 22rem);
+  gap: var(--space-3);
+  overflow-y: auto;
+  padding: 1px;
+}
+
+.report-execution-card-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.report-execution-card-heading strong {
+  color: var(--color-text);
+  font-size: var(--text-small);
+  font-weight: var(--text-subtitle--font-weight);
+}
+
+.report-execution-card-heading span {
+  color: var(--color-muted);
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
+}
+
+.report-execution-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: var(--space-3) 0 0;
+}
+
+.report-execution-details > div {
+  min-width: 0;
+}
+
+.report-execution-details dt {
+  color: var(--color-muted);
+  font-size: var(--text-chart-legend);
+  line-height: var(--text-chart-legend--line-height);
+}
+
+.report-execution-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
+}
+
+.report-empty-state {
+  margin: 0;
+  padding: var(--space-4);
+  color: var(--color-muted);
+  font-size: var(--text-small);
+  text-align: center;
 }
 </style>
