@@ -91,6 +91,29 @@ async function renderDiagram(source: string): Promise<void> {
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: "strict",
+        theme: "base",
+        themeVariables: {
+          background: "transparent",
+          primaryColor: "transparent",
+          secondaryColor: "transparent",
+          tertiaryColor: "transparent",
+          primaryTextColor: "#808080",
+          secondaryTextColor: "#808080",
+          tertiaryTextColor: "#808080",
+          textColor: "#808080",
+          lineColor: "#808080",
+          primaryBorderColor: "#808080",
+          secondaryBorderColor: "#808080",
+          tertiaryBorderColor: "#808080",
+          mainBkg: "transparent",
+          nodeBorder: "#808080",
+          nodeTextColor: "#808080",
+          clusterBkg: "transparent",
+          clusterBorder: "#808080",
+          edgeLabelBackground: "transparent",
+          arrowheadColor: "#808080",
+          defaultLinkColor: "#808080",
+        },
         flowchart: { useMaxWidth: true },
       });
       mermaidInitialized = true;
@@ -207,7 +230,8 @@ async function renderDiagram(source: string): Promise<void> {
   min-width: 0;
   overflow: auto;
   padding: 8px;
-  color: var(--color-foreground);
+  color: #808080;
+  background-color: transparent;
 }
 
 .flow-preview-diagram :deep(svg) {
@@ -216,6 +240,37 @@ async function renderDiagram(source: string): Promise<void> {
   min-width: 420px;
   height: auto;
   margin: 0 auto;
+  color: #808080;
+  background: transparent !important;
+}
+
+.flow-preview-diagram :deep(svg .node rect),
+.flow-preview-diagram :deep(svg .node circle),
+.flow-preview-diagram :deep(svg .node ellipse),
+.flow-preview-diagram :deep(svg .node polygon),
+.flow-preview-diagram :deep(svg .node path) {
+  fill: transparent !important;
+  stroke: #808080 !important;
+}
+
+.flow-preview-diagram :deep(svg .edgePaths path:not(.marker)) {
+  stroke: #808080 !important;
+}
+
+.flow-preview-diagram :deep(svg .marker) {
+  fill: #808080 !important;
+}
+
+.flow-preview-diagram :deep(svg text),
+.flow-preview-diagram :deep(svg .nodeLabel),
+.flow-preview-diagram :deep(svg .edgeLabel),
+.flow-preview-diagram :deep(svg foreignObject) {
+  color: #808080 !important;
+  fill: #808080 !important;
+}
+
+.flow-preview-diagram :deep(svg .edgeLabel .labelBkg) {
+  fill: transparent !important;
 }
 
 .flow-preview-warning {
