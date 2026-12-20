@@ -2499,15 +2499,16 @@ onUnmounted(() => {
   min-width: 0;
   align-items: stretch;
   justify-content: space-between;
-  gap: 8px;
-  padding: 0 10px 0 0;
+  gap: var(--space-4);
+  /* Tabs stay flush with the editor edge; only the trailing actions are inset. */
+  padding-inline-end: var(--space-4);
   border-bottom: 1px solid var(--color-border);
   background: var(--color-featured-surface);
 }
 
 .editor-tabbar--draggable {
   cursor: grab;
-  gap: 20px;
+  gap: var(--space-5);
   touch-action: none;
 }
 
@@ -2519,14 +2520,14 @@ onUnmounted(() => {
   display: flex;
   flex: 0 0 auto;
   justify-content: flex-end;
-  padding: 5px 10px;
+  padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface);
 }
 
 .floating-size-buttons {
   display: flex;
-  gap: 6px;
+  gap: var(--space-3);
 }
 
 .editor-tabs {
@@ -2551,7 +2552,7 @@ onUnmounted(() => {
   position: relative;
   height: 37px;
   min-height: 37px;
-  padding: 0 14px;
+  padding-inline: var(--space-5);
   border-radius: 0;
   border-bottom: 2px solid transparent;
   border-right: 1px solid var(--color-border);
@@ -2582,8 +2583,8 @@ onUnmounted(() => {
   display: flex;
   min-height: 24px;
   align-items: stretch;
-  margin-bottom: 8px;
-  padding: 6px 10px 0;
+  margin-bottom: var(--space-4);
+  padding: var(--space-3) var(--space-4) 0;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-featured-surface);
 }
@@ -2639,7 +2640,7 @@ onUnmounted(() => {
 .agent-chat-toolbar {
   display: flex;
   justify-content: flex-end;
-  padding: 8px 16px 0;
+  padding: var(--space-3) var(--space-5) 0;
 }
 
 .agent-messages {
@@ -2651,7 +2652,7 @@ onUnmounted(() => {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 16px;
+  padding: var(--space-5);
   font-size: var(--text-small);
   line-height: var(--text-small--line-height);
 }
@@ -2682,9 +2683,9 @@ onUnmounted(() => {
   min-width: 0;
   flex: 0 0 auto;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-4);
   margin: 0 auto;
-  padding: 10px 16px 16px;
+  padding: var(--space-4) var(--space-5);
   border-top: 1px solid var(--color-border);
   background: color-mix(in srgb, var(--color-background) 94%, transparent);
   backdrop-filter: blur(12px);
@@ -2693,15 +2694,15 @@ onUnmounted(() => {
 .agent-quick-replies {
   display: flex;
   justify-content: flex-start;
-  gap: 8px;
-  margin: 8px 0 0;
+  gap: var(--space-4);
+  margin: var(--space-4) 0 0;
 }
 
 .agent-proposal-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
 }
 
 .proposal-code-preview {
@@ -2719,8 +2720,8 @@ onUnmounted(() => {
   min-height: 40px;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 12px;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--color-border);
   color: var(--color-muted);
   font-size: var(--text-small);
@@ -2729,7 +2730,7 @@ onUnmounted(() => {
 .proposal-code,
 .proposal-diff pre {
   margin: 0;
-  padding: 14px;
+  padding: var(--space-5);
   overflow: auto;
   color: var(--color-foreground);
   font-family: "JetBrains Mono", Consolas, monospace;
@@ -2750,14 +2751,14 @@ onUnmounted(() => {
 }
 
 .proposal-diff summary {
-  padding: 10px 14px;
+  padding: var(--space-4) var(--space-5);
   cursor: pointer;
 }
 
 .agent-suggestions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--space-3);
 }
 
 .agent-suggestion {
@@ -2816,7 +2817,7 @@ onUnmounted(() => {
   height: var(--editor-floating-height) !important;
   min-width: 0 !important;
   min-height: 0 !important;
-  max-height: calc(100dvh - 16px) !important;
+  max-height: calc(100dvh - var(--space-5)) !important;
   border-radius: 12px !important;
   translate:
     var(--editor-floating-drag-x, 0px)
@@ -2837,8 +2838,8 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   flex: 0 0 auto;
-  gap: 6px;
-  margin-left: auto;
+  gap: var(--space-3);
+  margin-inline-start: auto;
 }
 
 .editor-preset-select {
@@ -2860,13 +2861,14 @@ onUnmounted(() => {
 .editor-status {
   max-height: 150px;
   overflow: auto;
-  padding: 8px 12px;
+  padding: var(--space-4);
   border-top: 1px solid var(--color-border);
 }
 
 .diagnostics {
-  margin: 8px 0 0;
-  padding-left: 20px;
+  margin: var(--space-4) 0 0;
+  /* Preserve list-marker indentation rather than treating it as component padding. */
+  padding-inline-start: 20px;
   color: var(--color-down);
   font-family: "JetBrains Mono", Consolas, monospace;
   font-size: var(--text-small);

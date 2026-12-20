@@ -2494,7 +2494,7 @@ watch(tradesOpen, (open) => {
                 <template #content>
                   <UCalendar
                     v-model="teleportDate"
-                    class="p-2"
+                    class="p-fib-4"
                     color="neutral"
                     variant="subtle"
                     size="sm"
@@ -2769,12 +2769,12 @@ watch(tradesOpen, (open) => {
           :dismissible="false"
           :ui="{
             content: 'backtest-report-modal border border-border bg-background max-w-5xl',
-            header: 'min-h-0 gap-2 border-b border-border px-4 py-2 sm:px-4',
+            header: 'min-h-0 gap-fib-4 border-b border-border px-fib-5 py-fib-4 sm:px-fib-5',
             wrapper: 'min-w-0 flex-1',
             title: 'w-full text-sm',
-            description: 'mt-0.5 text-xs',
+            description: 'mt-fib-1 text-xs',
             close: 'top-2 end-2',
-            body: 'space-y-4',
+            body: 'space-y-fib-5',
           }"
         >
           <template #title>
@@ -2842,7 +2842,7 @@ watch(tradesOpen, (open) => {
           :ui="{
             content: 'w-[calc(100vw-2rem)] max-w-lg border border-border bg-background',
             header: 'border-b border-border',
-            body: 'space-y-4',
+            body: 'space-y-fib-5',
           }"
         >
           <template #body>
@@ -2884,7 +2884,7 @@ watch(tradesOpen, (open) => {
           :ui="{
             content: 'border border-border bg-background',
             header: 'border-b border-border',
-            body: 'space-y-4',
+            body: 'space-y-fib-5',
           }"
         >
           <template #body>
@@ -2941,7 +2941,7 @@ watch(tradesOpen, (open) => {
         :ui="{
           content: 'w-[calc(100vw-2rem)] max-w-[calc(100vw-2rem)] sm:max-w-2xl border border-border bg-background',
           header: 'border-b border-border',
-          body: 'space-y-4',
+          body: 'space-y-fib-5',
         }"
       >
         <template #body>
@@ -3046,7 +3046,7 @@ watch(tradesOpen, (open) => {
   min-height: 180px;
   align-items: center;
   justify-content: center;
-  gap: 0.6rem;
+  gap: var(--space-4);
   color: var(--color-muted);
 }
 
@@ -3056,7 +3056,7 @@ watch(tradesOpen, (open) => {
 
 .report-error {
   margin: 0;
-  padding: 1rem;
+  padding: var(--space-5);
   border: 1px solid color-mix(in srgb, var(--color-down) 35%, transparent);
   border-radius: 0.5rem;
   color: var(--color-down);
@@ -3064,7 +3064,7 @@ watch(tradesOpen, (open) => {
 
 .settings-section {
   display: grid;
-  gap: 10px;
+  gap: var(--space-4);
 }
 
 .settings-section > h3 {
@@ -3078,8 +3078,8 @@ watch(tradesOpen, (open) => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 12px;
+  gap: var(--space-5);
+  padding: var(--space-4);
   border: 1px solid var(--theme-border-strong);
   border-radius: 10px;
   background: var(--color-surface);
@@ -3097,7 +3097,7 @@ watch(tradesOpen, (open) => {
 }
 
 .settings-ui-row p {
-  margin-top: 3px;
+  margin-top: var(--space-1);
   color: var(--color-muted);
   font-size: var(--text-xs);
   line-height: 1.4;
@@ -3167,7 +3167,7 @@ watch(tradesOpen, (open) => {
 
 .initial-loading-content {
   display: grid;
-  gap: 16px;
+  gap: var(--space-5);
 }
 
 .initial-loading-content > h1 {
@@ -3207,7 +3207,7 @@ watch(tradesOpen, (open) => {
 .welcome-content {
   display: grid;
   width: min(100%, 1080px);
-  gap: 18px;
+  gap: var(--space-5);
 }
 
 .welcome-eyebrow {
@@ -3235,14 +3235,14 @@ watch(tradesOpen, (open) => {
 }
 
 .welcome-error {
-  margin-top: 2px;
+  margin-top: var(--space-1);
 }
 
 .setup-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  margin-top: 10px;
+  gap: var(--space-5);
+  margin-top: var(--space-4);
 }
 
 .setup-card {
@@ -3257,7 +3257,7 @@ watch(tradesOpen, (open) => {
   display: grid;
   height: 100%;
   align-content: start;
-  gap: 18px;
+  gap: var(--space-5);
 }
 
 .setup-card--aggregator {
@@ -3267,12 +3267,12 @@ watch(tradesOpen, (open) => {
 .setup-card-heading {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: var(--space-4);
 }
 
 .setup-card-heading > div {
   display: grid;
-  gap: 5px;
+  gap: var(--space-3);
 }
 
 .setup-symbol-input {
@@ -3283,7 +3283,7 @@ watch(tradesOpen, (open) => {
 .setup-aggregator-settings {
   display: grid;
   width: min(100%, 560px);
-  gap: 9px;
+  gap: var(--space-4);
 }
 
 .setup-aggregator-settings label {
@@ -3305,7 +3305,7 @@ watch(tradesOpen, (open) => {
 .setup-fixed-setting {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-4);
   color: var(--color-text);
   font-size: var(--text-small);
 }
@@ -3325,7 +3325,7 @@ watch(tradesOpen, (open) => {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-4);
 }
 
 .setup-slider label {
@@ -3346,7 +3346,7 @@ watch(tradesOpen, (open) => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: var(--space-5);
 }
 
 .welcome-card-icon {
@@ -3365,7 +3365,7 @@ watch(tradesOpen, (open) => {
 }
 
 .setup-card p {
-  margin: 6px 0 0;
+  margin: var(--space-3) 0 0;
   color: var(--color-muted);
   font-size: var(--text-small);
   line-height: var(--text-small--line-height);
@@ -3388,8 +3388,8 @@ watch(tradesOpen, (open) => {
   align-items: center;
   justify-content: space-between;
   min-width: 0;
-  --header-item-gap: 12px;
-  padding: 0 16px;
+  --header-item-gap: var(--space-4);
+  padding-inline: var(--space-5);
   border-bottom: 1px solid var(--color-border);
   background: var(--theme-header-overlay);
   backdrop-filter: blur(20px);
@@ -3412,7 +3412,7 @@ watch(tradesOpen, (open) => {
   min-width: 0;
   flex-direction: column;
   justify-content: center;
-  gap: 3px;
+  gap: var(--space-1);
 }
 
 .header-stat span {
@@ -3471,7 +3471,7 @@ watch(tradesOpen, (open) => {
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-4);
 }
 
 .header-status-badge {
@@ -3483,8 +3483,8 @@ watch(tradesOpen, (open) => {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 8px;
-  padding: 3px 11px 3px 4px;
+  gap: var(--space-4);
+  padding: var(--space-1) var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: 999px;
   background: color-mix(in srgb, var(--color-surface) 72%, transparent);
@@ -3532,20 +3532,20 @@ watch(tradesOpen, (open) => {
 .aggregator-settings {
   display: grid;
   width: min(320px, calc(100vw - 24px));
-  gap: 10px;
-  padding: 14px;
+  gap: var(--space-4);
+  padding: var(--space-5);
 }
 
 .backtest-info-list {
   display: grid;
-  gap: 14px;
+  gap: var(--space-5);
   margin: 0;
 }
 
 .backtest-info-item {
   display: grid;
   min-width: 0;
-  gap: 4px;
+  gap: var(--space-2);
 }
 
 .backtest-info-item dt {
@@ -3565,7 +3565,7 @@ watch(tradesOpen, (open) => {
 .timeframe-removal-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: var(--space-4);
 }
 
 .timeframe-removal-warning {
@@ -3583,7 +3583,7 @@ watch(tradesOpen, (open) => {
 }
 
 .aggregator-settings label {
-  margin-bottom: -6px;
+  margin-bottom: calc(-1 * var(--space-3));
   color: var(--color-muted);
   font-size: var(--text-small);
 }
@@ -3598,7 +3598,7 @@ watch(tradesOpen, (open) => {
 .custom-timeframe {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 6px;
+  gap: var(--space-3);
 }
 
 .header-action-icon {
@@ -3618,14 +3618,14 @@ watch(tradesOpen, (open) => {
   align-items: center;
   justify-content: flex-start;
   width: 100%;
-  padding: 0 12px;
-  gap: 8px;
+  padding-inline: var(--space-4);
+  gap: var(--space-4);
 }
 
 .replay-main-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-4);
   margin-inline: auto;
 }
 
@@ -3643,7 +3643,7 @@ watch(tradesOpen, (open) => {
   width: 100%;
   min-height: 100dvh;
   place-items: center;
-  padding: 24px;
+  padding: var(--space-6);
   background: var(--color-background);
 }
 
@@ -3651,8 +3651,8 @@ watch(tradesOpen, (open) => {
   box-sizing: border-box;
   display: grid;
   width: min(100%, 440px);
-  gap: 16px;
-  padding: 28px;
+  gap: var(--space-5);
+  padding: var(--space-6);
   border: 1px solid var(--color-border);
   border-radius: 24px;
   background: var(--color-featured-surface);
@@ -3696,34 +3696,34 @@ watch(tradesOpen, (open) => {
 .replay-navigation {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-4);
 }
 
 .play-guide {
   display: grid;
   width: min(300px, calc(100vw - 32px));
-  gap: 12px;
-  padding: 14px;
+  gap: var(--space-4);
+  padding: var(--space-5);
 }
 
 .play-guide-message {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: var(--space-4);
 }
 
 .play-guide-icon {
   flex: 0 0 16px;
   width: 16px;
   height: 16px;
-  margin-top: 2px;
+  margin-top: var(--space-1);
   color: var(--color-text);
 }
 
 .play-guide-dismiss {
   justify-self: end;
   min-height: 22px;
-  padding: 2px 6px;
+  padding: var(--space-1) var(--space-3);
   font-size: 0.65rem;
 }
 
@@ -3737,7 +3737,7 @@ watch(tradesOpen, (open) => {
 .replay-date-control {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
 }
 
 .replay-speed {
@@ -3745,8 +3745,8 @@ watch(tradesOpen, (open) => {
   grid-template-columns: auto minmax(48px, 1fr) auto;
   align-items: center;
   width: 200px;
-  gap: 6px;
-  margin-left: 8px;
+  gap: var(--space-3);
+  margin-inline-start: var(--space-4);
 }
 
 .replay-batch-size {
@@ -3754,7 +3754,7 @@ watch(tradesOpen, (open) => {
   grid-template-columns: auto minmax(48px, 1fr) auto;
   align-items: center;
   width: 190px;
-  gap: 6px;
+  gap: var(--space-3);
 }
 
 .replay-speed-label {
@@ -3786,7 +3786,7 @@ watch(tradesOpen, (open) => {
 .replay-button {
   min-width: 48px;
   min-height: 28px;
-  padding: 3px 8px;
+  padding: var(--space-1) var(--space-4);
   font: inherit;
   font-size: 0.72rem;
   font-weight: 600;
@@ -3829,7 +3829,7 @@ watch(tradesOpen, (open) => {
   position: relative;
   width: 100%;
   min-height: 100%;
-  padding: 8px 4px 8px 8px;
+  padding: var(--space-4) var(--space-3);
 }
 
 .chart-grid-item {
@@ -3838,7 +3838,7 @@ watch(tradesOpen, (open) => {
   display: block;
   box-sizing: border-box;
   min-width: 0;
-  margin: 4px;
+  margin: var(--space-2);
 }
 
 .chart-grid-item-content {
@@ -3860,8 +3860,8 @@ watch(tradesOpen, (open) => {
 .chart-resize-handle {
   position: absolute;
   z-index: 2;
-  right: 3px;
-  bottom: 3px;
+  right: var(--space-2);
+  bottom: var(--space-2);
   width: 20px;
   min-width: 20px;
   height: 20px;
@@ -3916,7 +3916,7 @@ watch(tradesOpen, (open) => {
   }
 
   .header-progress-group {
-    padding: 3px;
+    padding: var(--space-1);
   }
 
   .header-action-label {
@@ -3930,7 +3930,7 @@ watch(tradesOpen, (open) => {
 
 @media (max-width: 560px) {
   .welcome-screen {
-    padding: 28px 18px;
+    padding: var(--space-6) var(--space-5);
   }
 
   .setup-grid {
@@ -3957,9 +3957,9 @@ watch(tradesOpen, (open) => {
   }
 
   .app-header {
-    --header-item-gap: 8px;
+    --header-item-gap: var(--space-4);
 
-    padding: 0 9px;
+    padding-inline: var(--space-4);
   }
 
   .app-toolbar {
@@ -3993,12 +3993,12 @@ watch(tradesOpen, (open) => {
   .replay-button {
     min-width: 40px;
     min-height: 26px;
-    padding: 2px 6px;
+    padding: var(--space-1) var(--space-3);
   }
 
   .replay-controls {
     flex-wrap: wrap;
-    row-gap: 4px;
+    row-gap: var(--space-2);
   }
 
   .replay-main-controls {
@@ -4007,23 +4007,23 @@ watch(tradesOpen, (open) => {
   }
 
   .replay-reset-button {
-    margin-left: auto;
+    margin-inline-start: auto;
   }
 
   .replay-finish-button {
-    margin-left: 0;
+    margin-inline-start: 0;
   }
 
   .replay-navigation {
-    gap: 4px;
+    gap: var(--space-2);
   }
 
   .replay-speed,
   .replay-batch-size {
     grid-template-columns: minmax(45px, 1fr) auto;
     width: 130px;
-    gap: 4px;
-    margin-left: 0;
+    gap: var(--space-2);
+    margin-inline-start: 0;
   }
 
   .replay-batch-size {

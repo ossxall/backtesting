@@ -183,8 +183,8 @@ async function createPreview(): Promise<void> {
     variant="subtle"
     :ui="{
       root: 'min-w-0 overflow-hidden',
-      header: 'py-2.5',
-      body: 'min-w-0 p-2.5',
+      header: 'py-fib-4',
+      body: 'min-w-0 p-fib-4',
     }"
   >
     <template #header>
@@ -268,7 +268,7 @@ async function createPreview(): Promise<void> {
 .agent-proposal-preview {
   width: min(100%, 760px);
   min-width: 0;
-  margin: 0 auto 12px;
+  margin: 0 auto var(--space-4);
 }
 
 .preview-heading {
@@ -276,7 +276,7 @@ async function createPreview(): Promise<void> {
   min-width: 0;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-4);
 }
 
 .preview-title {
@@ -287,7 +287,7 @@ async function createPreview(): Promise<void> {
 
 .preview-description,
 .preview-empty {
-  margin: 2px 0 0;
+  margin: var(--space-1) 0 0;
   color: var(--color-muted);
   font-size: var(--text-chart-legend);
   line-height: var(--text-chart-legend--line-height);
@@ -295,8 +295,8 @@ async function createPreview(): Promise<void> {
 
 .preview-warmup {
   display: grid;
-  gap: 8px;
-  padding: 8px 2px;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-1);
 }
 
 .preview-warmup-hint {
@@ -309,7 +309,7 @@ async function createPreview(): Promise<void> {
 .preview-warmup-heading {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-4);
   color: var(--color-muted);
   font-size: var(--text-chart-legend);
   line-height: var(--text-chart-legend--line-height);
@@ -318,7 +318,7 @@ async function createPreview(): Promise<void> {
 .preview-warmup-label {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-3);
 }
 
 .preview-warmup-icon {
@@ -330,7 +330,7 @@ async function createPreview(): Promise<void> {
   max-height: 440px;
   min-width: 0;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-4);
   overflow: auto;
 }
 

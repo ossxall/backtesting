@@ -152,17 +152,34 @@ Common typographic treatments:
 
 ## Spacing, borders, and elevation
 
-There is no formal global spacing-token scale. Repeated component values form
-the practical rhythm:
+The global spacing tokens in `src/assets/main.css` use a Fibonacci sequence
+multiplied by 2 px. The duplicate initial value is omitted:
 
-- Tight icon/label spacing: 3–8 px.
-- Control and dense-layout spacing: 8–12 px.
-- Common content spacing: 14–18 px.
-- Section/card spacing: 20–28 px.
-- Welcome-screen outer padding: `clamp(24px, 6vw, 72px)`.
+| Token | Value |
+| --- | ---: |
+| `--space-0` | `0px` |
+| `--space-1` | `2px` |
+| `--space-2` | `4px` |
+| `--space-3` | `6px` |
+| `--space-4` | `10px` |
+| `--space-5` | `16px` |
+| `--space-6` | `26px` |
+| `--space-7` | `42px` |
+| `--space-8` | `68px` |
+| `--space-9` | `110px` |
 
-Prefer multiples of 4 px when adding new spacing, but keep the component
-measurements below when matching an existing surface.
+Use the CSS variables for component styles and the `fib`-prefixed Tailwind
+utilities (for example `gap-fib-4`, `p-fib-5`) where utility classes are more
+appropriate. The aliases do not change Tailwind's existing spacing utilities
+or Nuxt UI's defaults. Apply the scale explicitly to Nuxt UI component slots
+or documented classes when needed.
+
+Prefer logical properties such as `padding-inline` and `margin-inline-start`.
+Balance opposite insets and alignments unless the component has a functional
+reason to be asymmetric. Keep justified exceptions local: chart-library
+alignment, resize affordances, edge-to-edge tabs, list indentation, and fluid
+outer padding are not forced onto the scale. Welcome-screen outer padding uses
+`clamp(24px, 6vw, 72px)` by default and `26px 16px` at 560 px and below.
 
 ### Radii
 
@@ -209,10 +226,10 @@ by background tone and a faint border.
 
 - Center content in the viewport with responsive outer padding.
 - Content maximum width: 1080 px; intro copy maximum width: 46 characters.
-- Vertical content gap: 18 px. Setup card grid gap: 16 px; cards begin 10 px
+- Vertical content gap: 16 px. Setup card grid gap: 16 px; cards begin 10 px
   below the intro/error area.
 - Setup cards use a 24 px radius, strong border, surface background, and
-  diffuse shadow. Card interiors use an 18 px rhythm.
+  diffuse shadow. Card interiors use a 16 px rhythm.
 - Desktop setup layout is two equal columns, with the aggregator card spanning
   both columns. At 560 px and below, use one column and stack the footer.
 - Small all-caps eyebrow; large semibold hero; muted body copy; blue 24 px
@@ -227,6 +244,8 @@ by background tone and a faint border.
   with a 34 px SVG ring.
 - Standard buttons and links are pill-shaped. Default neutral buttons use the
   glass treatment; primary/inverted actions use restrained glow.
+- Header groups use a 10 px gap by default; the header keeps balanced 16 px
+  horizontal padding on desktop and 10 px on narrow screens.
 - Interaction transitions last 200 ms with ease for transform, shadow,
   background, border, and text color. Honor reduced-motion preference.
 - Keyboard focus: 2 px solid primary text outline, offset by 4 px.
@@ -253,8 +272,8 @@ by background tone and a faint border.
   viewport; clamp between `min(520px, viewport width)` and the viewport width.
 - Split layout defaults: code 72%, file explorer 22%; allowed explorer range
   10–55%, code minimum 45%.
-- Code tab minimum height: 42 px, 14 px left inset, 10 px right inset,
-  8 px icon gap; code uses JetBrains Mono/Consolas at 13 px.
+- Code tab minimum height: 42 px, balanced 16 px horizontal inset; code uses
+  JetBrains Mono/Consolas at 13 px.
 - Explorer toolbar row is 32 px high. Search field width is up to 230 px or
   42% of the available width. Tree uses small type.
 - Editor and explorer use the main background; the code tab uses the surface
@@ -265,13 +284,13 @@ by background tone and a faint border.
 ### Reports, settings, and floating content
 
 - Report content uses a 16 px grid gap. Metric cards/columns adapt using
-  `minmax(150px, 1fr)` and a 9.6 px gap.
+  `minmax(150px, 1fr)` and a 10 px gap.
 - Report section headings use the title type role. Context, disclaimers, and
   table text use the small role.
-- Position summary has 12 px padding, 1 px border, 8 px radius, and can wrap.
-- Settings rows use 12 px padding, 10 px radius, 16 px horizontal layout gap,
+- Position summary has 10 px padding, 1 px border, 8 px radius, and can wrap.
+- Settings rows use 10 px padding, 10 px radius, 16 px horizontal layout gap,
   and surface background.
-- Compact popovers use 14 px padding and 10–14 px internal gaps; floating
+- Compact popovers use 16 px padding and 10–16 px internal gaps; floating
   surfaces should use the near-opaque `floating` color.
 - Errors use the `down` color and a 35%-opacity border; warnings use `slow`.
 
@@ -280,10 +299,10 @@ by background tone and a faint border.
 - **At 720 px and below:** hide header volume bars and text labels on actions;
   shrink the progress pill; cap aggregator trigger text at 90 px.
 - **At 560 px and below:** setup cards become one column; welcome padding is
-  `28px 18px`; header side padding is 9 px; app header stays 44 px and replay
-  bar grows to 64 px. Header group gaps become 8 px; hide action and aggregator
+  `26px 16px`; header side padding is 10 px; app header stays 44 px and replay
+  bar grows to 64 px. Header group gaps become 10 px; hide action and aggregator
   text labels, compact replay controls, and allow them to wrap.
-- Header groups share a 12 px gap by default so vertical dividers have matching
+- Header groups share a 10 px gap by default so vertical dividers have matching
   spacing.
 - **At 380 px and below:** hide the header information separator.
 - **At viewport heights of 560 px and below:** header and replay rows become

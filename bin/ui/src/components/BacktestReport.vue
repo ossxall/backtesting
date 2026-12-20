@@ -467,7 +467,7 @@ function formatDate(timestamp: number): string {
 <style scoped>
 .backtest-report {
   display: grid;
-  gap: 1rem;
+  gap: var(--space-5);
 }
 
 .report-context,
@@ -476,7 +476,7 @@ function formatDate(timestamp: number): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: var(--space-4);
   color: var(--color-muted);
   font-size: var(--text-small);
 }
@@ -488,11 +488,11 @@ function formatDate(timestamp: number): string {
 .report-metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 0.6rem;
+  gap: var(--space-4);
 }
 
 .report-metrics p {
-  margin: 0 0 0.45rem;
+  margin: 0 0 var(--space-3);
   color: var(--color-muted);
   font-size: var(--text-small);
 }
@@ -514,7 +514,7 @@ function formatDate(timestamp: number): string {
 .report-position {
   flex-wrap: wrap;
   justify-content: flex-start;
-  padding: 0.75rem;
+  padding: var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: 0.5rem;
   color: var(--color-text);
@@ -527,11 +527,11 @@ function formatDate(timestamp: number): string {
 .report-trades-pagination {
   display: flex;
   justify-content: flex-end;
-  margin-top: 0.75rem;
+  margin-top: var(--space-4);
 }
 
 .report-section-heading {
-  margin-bottom: 0.5rem;
+  margin-bottom: var(--space-4);
 }
 
 .report-section-heading h3 {

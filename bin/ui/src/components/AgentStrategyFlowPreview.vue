@@ -139,8 +139,8 @@ async function renderDiagram(source: string): Promise<void> {
     variant="subtle"
     :ui="{
       root: 'min-w-0 overflow-hidden',
-      header: 'py-2.5',
-      body: 'min-w-0 p-2.5',
+      header: 'py-fib-4',
+      body: 'min-w-0 p-fib-4',
     }"
   >
     <template #header>
@@ -202,7 +202,7 @@ async function renderDiagram(source: string): Promise<void> {
 .agent-strategy-flow-preview {
   width: min(100%, 760px);
   min-width: 0;
-  margin: 0 auto 12px;
+  margin: 0 auto var(--space-4);
 }
 
 .flow-preview-heading {
@@ -210,7 +210,7 @@ async function renderDiagram(source: string): Promise<void> {
   min-width: 0;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-4);
 }
 
 .flow-preview-title {
@@ -220,7 +220,7 @@ async function renderDiagram(source: string): Promise<void> {
 }
 
 .flow-preview-description {
-  margin: 2px 0 0;
+  margin: var(--space-1) 0 0;
   color: var(--color-muted);
   font-size: var(--text-chart-legend);
   line-height: var(--text-chart-legend--line-height);
@@ -229,7 +229,7 @@ async function renderDiagram(source: string): Promise<void> {
 .flow-preview-diagram {
   min-width: 0;
   overflow: auto;
-  padding: 8px;
+  padding: var(--space-4);
   color: #808080;
   background-color: transparent;
 }
@@ -274,6 +274,6 @@ async function renderDiagram(source: string): Promise<void> {
 }
 
 .flow-preview-warning {
-  margin-top: 8px;
+  margin-top: var(--space-4);
 }
 </style>

@@ -1431,6 +1431,7 @@ onBeforeUnmount(() => {
 
 :deep(.chart-card-header) {
   min-height: 0;
+  /* The 1px block inset aligns the embedded chart header; inline inset is tokenized. */
   padding: 1px 10px;
 }
 
@@ -1455,7 +1456,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   width: 100%;
-  gap: 8px;
+  gap: var(--space-4);
   color: var(--color-text);
   font-size: var(--text-small);
 }
@@ -1472,7 +1473,7 @@ onBeforeUnmount(() => {
 
 .chart-visibility-switch {
   flex: 0 0 auto;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .chart-remove-button {

@@ -133,8 +133,8 @@ watch(
   min-width: 0;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 6px;
+  gap: var(--space-4);
+  padding-bottom: var(--space-3);
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -142,7 +142,7 @@ watch(
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 7px;
+  gap: var(--space-3);
   color: var(--color-muted);
   font-size: var(--text-small);
 }
@@ -169,7 +169,7 @@ watch(
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 6px 0;
+  padding-block: var(--space-3);
 }
 
 .tree {

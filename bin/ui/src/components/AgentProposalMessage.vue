@@ -146,7 +146,7 @@ const emit = defineEmits<{
 .agent-proposal-message {
   width: min(100%, 760px);
   min-width: 0;
-  margin-top: 10px;
+  margin-top: var(--space-4);
 }
 
 .proposal-message-heading {
@@ -154,8 +154,8 @@ const emit = defineEmits<{
   min-width: 0;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
 }
 
 .proposal-message-copy {
@@ -170,7 +170,7 @@ const emit = defineEmits<{
 }
 
 .proposal-message-summary {
-  margin: 2px 0 0;
+  margin: var(--space-1) 0 0;
   color: var(--color-muted);
   font-size: var(--text-chart-legend);
   line-height: var(--text-chart-legend--line-height);
@@ -181,19 +181,19 @@ const emit = defineEmits<{
   width: min(100%, 760px);
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin: -4px auto 0;
+  gap: var(--space-4);
+  margin: calc(-1 * var(--space-2)) auto 0;
 }
 
 .strategy-validation-alert {
   width: min(100%, 760px);
-  margin: 0 auto 12px;
+  margin: 0 auto var(--space-4);
 }
 
 .proposal-decision-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: var(--space-3);
 }
 </style>
