@@ -571,6 +571,55 @@ async fn run_generation(
             None
         }
     };
+    let engine_strategy_contract = if source_kind == SourceKind::Strategy {
+        match knowledge::engine_strategy_contract() {
+            Ok(contract) if !contains_secret_material(&contract) => {
+                eprintln!(
+                    "authoritative strategy contract loaded: request_id={} source=bin/engine/src/strategy/strategy.ts bytes={} sha256={}",
+                    request.request_id,
+                    contract.len(),
+                    sha256_hex(contract.as_bytes())
+                );
+                Some(contract)
+            }
+            Ok(_) => {
+                eprintln!(
+                    "authoritative strategy contract rejected: request_id={} reason=possible_secret",
+                    request.request_id
+                );
+                return Ok(WorkflowOutcome::failed(
+                    "engine_contract_unavailable",
+                    if request.locale.to_lowercase().starts_with("es") {
+                        "No se pudo cargar de forma segura el contrato de estrategias del Engine."
+                            .to_owned()
+                    } else {
+                        "The Engine strategy contract could not be loaded safely.".to_owned()
+                    },
+                    true,
+                ));
+            }
+            Err(error) => {
+                eprintln!(
+                    "authoritative strategy contract unavailable: request_id={} detail={}",
+                    request.request_id,
+                    safe_log_detail(&format!("{error:#}"))
+                );
+                return Ok(WorkflowOutcome::failed(
+                    "engine_contract_unavailable",
+                    if request.locale.to_lowercase().starts_with("es") {
+                        "No se pudo cargar el contrato de estrategias del Engine; no se generó código."
+                            .to_owned()
+                    } else {
+                        "The Engine strategy contract is unavailable; no code was generated."
+                            .to_owned()
+                    },
+                    true,
+                ));
+            }
+        }
+    } else {
+        None
+    };
     let fragments = store.search_knowledge_at_engine_revision(
         &request.message,
         config.knowledge.max_retrieved_fragments,
@@ -665,7 +714,7 @@ async fn run_generation(
         )?;
         let generation_attempt = validation_attempt.saturating_add(1);
         eprintln!(
-            "code generation started: request_id={} generation_attempt={} source={} repair_feedback_count={} context_fragments={} memories={} history_messages={} current_candidate_bytes={} current_candidate_sha256={}",
+            "code generation started: request_id={} generation_attempt={} source={} repair_feedback_count={} context_fragments={} memories={} history_messages={} engine_contract_bytes={} current_candidate_bytes={} current_candidate_sha256={}",
             request_id,
             generation_attempt,
             source_kind.path(),
@@ -673,6 +722,7 @@ async fn run_generation(
             fragments.len(),
             memories.len(),
             request.conversation_history.len(),
+            engine_strategy_contract.as_ref().map_or(0, String::len),
             candidate_content.len(),
             sha256_hex(candidate_content.as_bytes())
         );
@@ -695,6 +745,7 @@ async fn run_generation(
             base_content_hash.clone(),
             monaco_version,
             companion_indicators.clone(),
+            engine_strategy_contract.clone(),
             candidate_content.clone(),
             if validation_attempt == 0 {
                 request.revision_candidate.clone()

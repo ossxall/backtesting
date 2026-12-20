@@ -19,7 +19,7 @@
 
 :root {
   color-scheme: dark;
-  --ui-primary: var(--color-text);
+  --ui-primary: var(--color-fast);
   --ui-success: var(--color-up);
   --ui-info: var(--color-fast);
   --ui-warning: var(--color-slow);

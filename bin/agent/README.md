@@ -58,6 +58,9 @@ full Repomix file on every request. Before generation, the local knowledge index
 is refreshed if the Engine source revision changed, and retrieval excludes
 Engine fragments indexed from any other revision. Regenerate the Repomix after
 editing Engine source; until it matches, generation proceeds without its summary.
+Strategy generation also injects the complete current
+`bin/engine/src/strategy/strategy.ts` contract directly, so required order fields
+do not depend on which ranked FTS snippets happen to be retrieved.
 Chat-provider transport failures and non-success HTTP statuses are logged to
 stderr without request or response contents. The selected provider is used
 directly; failures do not switch providers. Requests share a pacing schedule per provider

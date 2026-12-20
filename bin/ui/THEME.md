@@ -10,11 +10,10 @@ current UI source, principally `src/assets/main.css`,
 
 - **Visual direction:** dark, restrained, data-dense, and technical. The UI
   should feel like a focused trading and analysis tool, not a marketing site.
-- **Contrast:** near-black canvas, subtly elevated charcoal surfaces, soft
-  gray borders, light-gray text, and limited saturated accents.
-- **Accent hierarchy:** electric blue for interactive/chart highlights;
-  orange for secondary or cautionary information; teal and red for market
-  direction.
+- **Contrast:** blue-black canvas, subtly elevated slate surfaces, fine
+  blue-gray borders, cool-white text, and carefully rationed saturated accents.
+- **Accent hierarchy:** luminous cyan-blue for interaction and chart focus;
+  warm amber for cautionary information; mint and coral for market direction.
 - **Logo/wordmark:** the UI does not render a standalone logo or wordmark.
   The document title is “Backtest”; “Openstrategy” is referenced in the
   source typography comment. Do not invent a logo when matching this UI.
@@ -30,51 +29,51 @@ alpha are intentionally translucent and should remain translucent.
 
 | Token | Value | Intended use |
 | --- | --- | --- |
-| `background` | `#090a0b` | Main page and editor canvas |
-| `backgroundGlow` | `rgb(150 158 168 / 0.07)` | Low-contrast ambient page glow |
-| `surface` | `#111214` | Cards, chart surface, and neutral UI backgrounds |
-| `featuredSurface` | `#191a1c` | More prominent/hovered surfaces and editor line highlight |
-| `floating` | `rgb(25 26 28 / 0.97)` | Floating UI and chart secondary background |
-| `border` | `rgb(230 232 235 / 0.08)` | Default separators and outlines |
-| `borderStrong` | `rgb(230 232 235 / 0.13)` | Card and panel outlines |
-| `borderResize` | `rgb(230 232 235 / 0.18)` | Resize affordances |
-| `chartPaneBorder` | `rgb(230 232 235 / 0.09)` | Chart indicator-pane divider |
-| `text` | `#e7e8ea` | Primary text and icons |
-| `muted` | `#9b9ea3` | Secondary labels, helper text, and subdued icons |
-| `fast` | `#2962ff` | Primary blue accent, focus/resize highlight, chart line |
-| `slow` | `#ff9800` | Secondary orange accent and caution/progress status |
-| `up` | `#089981` | Positive values, bullish candles, and success |
-| `down` | `#f23645` | Negative values, bearish candles, and errors |
+| `background` | `#070b10` | Main page and editor canvas |
+| `backgroundGlow` | `rgb(72 159 202 / 0.075)` | Low-contrast ambient page glow |
+| `surface` | `#0d131a` | Cards, chart surface, and neutral UI backgrounds |
+| `featuredSurface` | `#141d27` | More prominent/hovered surfaces and editor line highlight |
+| `floating` | `rgb(17 27 37 / 0.97)` | Floating UI and chart secondary background |
+| `border` | `rgb(195 215 231 / 0.09)` | Default separators and outlines |
+| `borderStrong` | `rgb(195 215 231 / 0.15)` | Card and panel outlines |
+| `borderResize` | `rgb(195 215 231 / 0.22)` | Resize affordances |
+| `chartPaneBorder` | `rgb(195 215 231 / 0.11)` | Chart indicator-pane divider |
+| `text` | `#e8f0f6` | Primary text and icons |
+| `muted` | `#97a8b6` | Secondary labels, helper text, and subdued icons |
+| `fast` | `#48b8f4` | Primary cyan-blue accent, focus/resize highlight, chart line |
+| `slow` | `#f5b85c` | Warm amber accent and caution/progress status |
+| `up` | `#16b98d` | Positive values, bullish candles, and success |
+| `down` | `#f26673` | Negative values, bearish candles, and errors |
 | `shadow` | `rgb(0 0 0 / 0.82)` | Deep, diffuse card/panel shadows |
-| `headerOverlay` | `rgb(9 10 11 / 0.82)` | Translucent application header |
+| `headerOverlay` | `rgb(7 11 16 / 0.86)` | Translucent application header |
 
 ### Button and overlay colors
 
 | Token | Value |
 | --- | --- |
-| `buttonGlow` | `rgb(220 224 230 / 0.16)` |
-| `buttonGlowWide` | `rgb(220 224 230 / 0.08)` |
-| `buttonGlowHover` | `rgb(220 224 230 / 0.24)` |
-| `buttonGlowHoverWide` | `rgb(220 224 230 / 0.12)` |
-| `buttonGlass` | `rgb(230 232 235 / 0.04)` |
-| `buttonGlassBorder` | `rgb(230 232 235 / 0.13)` |
-| `buttonGlassInset` | `rgb(230 232 235 / 0.04)` |
-| `buttonGlassHover` | `rgb(230 232 235 / 0.08)` |
-| `buttonGlassBorderHover` | `rgb(230 232 235 / 0.23)` |
-| `buttonGlassInsetHover` | `rgb(230 232 235 / 0.08)` |
-| `buttonGlassGlowHover` | `rgb(220 224 230 / 0.07)` |
+| `buttonGlow` | `rgb(72 184 244 / 0.18)` |
+| `buttonGlowWide` | `rgb(72 184 244 / 0.08)` |
+| `buttonGlowHover` | `rgb(72 184 244 / 0.26)` |
+| `buttonGlowHoverWide` | `rgb(72 184 244 / 0.13)` |
+| `buttonGlass` | `rgb(195 215 231 / 0.045)` |
+| `buttonGlassBorder` | `rgb(195 215 231 / 0.14)` |
+| `buttonGlassInset` | `rgb(195 215 231 / 0.035)` |
+| `buttonGlassHover` | `rgb(195 215 231 / 0.085)` |
+| `buttonGlassBorderHover` | `rgb(195 215 231 / 0.24)` |
+| `buttonGlassInsetHover` | `rgb(195 215 231 / 0.07)` |
+| `buttonGlassGlowHover` | `rgb(72 184 244 / 0.065)` |
 
 The chart library's embedded panels use a black overlay of
-`rgb(0 0 0 / 0.64)`, with panel border `rgba(230, 232, 235, 0.12)`,
-header/footer borders `rgba(230, 232, 235, 0.08)`, field border
-`rgba(230, 232, 235, 0.1)`, and button border `rgba(230, 232, 235, 0.16)`.
+`rgb(0 0 0 / 0.68)`, with panel border `rgba(195, 215, 231, 0.15)`,
+header/footer borders `rgba(195, 215, 231, 0.09)`, field border
+`rgba(195, 215, 231, 0.12)`, and button border `rgba(195, 215, 231, 0.18)`.
 
 ### Semantic mapping
 
-- Positive / success: `up` (`#089981`)
-- Negative / error: `down` (`#f23645`)
-- Information / primary interaction: `fast` (`#2962ff`)
-- Warning / secondary emphasis: `slow` (`#ff9800`)
+- Positive / success: `up` (`#16b98d`)
+- Negative / error: `down` (`#f26673`)
+- Information / primary interaction: `fast` (`#48b8f4`)
+- Warning / secondary emphasis: `slow` (`#f5b85c`)
 - Neutral primary text: `text`; supporting text: `muted`
 
 In the UI, these are exposed as `--theme-*` variables by
@@ -94,23 +93,23 @@ negative candles. Derived colors use CSS `color-mix` with transparent:
 - Moving average: `slow`.
 
 Indicator series cycle through:
-`#2962ff`, `#e91e63`, `#ff6d00`, `#4caf50`, `#ab47bc`, `#00bcd4`,
-`#ffeb3b`, `#089981`.
+`#48b8f4`, `#e879a8`, `#f4a261`, `#54c59e`, `#b39df4`, `#4dd5cb`,
+`#f2cf66`, `#16b98d`.
 
 The editor uses its own palette:
 
 | Editor token | Value |
 | --- | --- |
-| Background | `#090a0b` |
-| Foreground | `#e7e8ea` |
-| Line number | `#85898f` |
-| Active line number | `#e7e8ea` |
-| Cursor | `#2962ff` |
-| Selection | `#2962ff70` |
-| Inactive selection | `#2962ff38` |
-| Current-line highlight | `#191a1c` |
-| Indent guide | `#e6e8eb12` |
-| Active indent guide | `#e6e8eb24` |
+| Background | `#070b10` |
+| Foreground | `#e8f0f6` |
+| Line number | `#8293a2` |
+| Active line number | `#e8f0f6` |
+| Cursor | `#48b8f4` |
+| Selection | `#48b8f470` |
+| Inactive selection | `#48b8f438` |
+| Current-line highlight | `#141d27` |
+| Indent guide | `#c3d7e718` |
+| Active indent guide | `#c3d7e730` |
 
 ## Typography
 
@@ -180,7 +179,7 @@ measurements below when matching an existing surface.
 - Setup/loading cards: `0 40px 90px -50px var(--theme-shadow)`.
 - Chart cards: `0 40px 120px -50px var(--theme-shadow)`.
 - Finish card: `0 40px 120px -40px var(--theme-shadow)`.
-- Primary/inverted buttons: subtle gray glow (`0 0 22px` plus a wider
+- Primary/inverted buttons: restrained cyan glow (`0 0 22px` plus a wider
   `0 0 70px` layer); hover grows to 30/90 px.
 - Default/neutral buttons: translucent glass background, 16 px backdrop blur,
   and a faint inset border/highlight. On hover, increase inset highlight and
@@ -199,7 +198,7 @@ by background tone and a faint border.
 - Main grid rows: 2 px top progress strip, 44 px header, flexible workspace,
   and 42 px replay-control bar.
 - Header: horizontally aligned, 16 px horizontal padding, bottom hairline,
-  near-black translucent background, and 20 px backdrop blur.
+  blue-black translucent background, and 20 px backdrop blur.
 - Workspace background: base `background` plus three low-opacity radial glows:
   a broad top-centered glow (70% × 90%), a bottom-right glow (52% × 58% at
   62% tint), and a left-side glow (40% × 48% at 42% tint).

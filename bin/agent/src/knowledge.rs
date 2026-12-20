@@ -11,6 +11,30 @@ const MAX_INDEXED_FILES: usize = 2048;
 const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_FILE_BYTES: usize = 262_144;
 
+/// Load the complete strategy contract directly from the Engine source instead
+/// of relying on ranked FTS snippets to happen to retrieve every required field.
+pub(crate) fn engine_strategy_contract() -> Result<String> {
+    let repo_root = repository_root();
+    let relative_path = "bin/engine/src/strategy/strategy.ts";
+    let path = repo_root.join(relative_path);
+    let metadata = fs::symlink_metadata(&path)?;
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() > MAX_FILE_BYTES as u64
+    {
+        anyhow::bail!("Engine strategy contract is not a bounded regular source file");
+    }
+
+    let body = fs::read_to_string(path)?;
+    if body.trim().is_empty() {
+        anyhow::bail!("Engine strategy contract source is empty");
+    }
+    let digest = sha256_hex(body.as_bytes());
+    Ok(format!(
+        "[Authoritative Engine source: {relative_path}; SHA-256 {digest}]\n{body}"
+    ))
+}
+
 pub fn index_local_sources(store: &Store) -> Result<usize> {
     let repo_root = repository_root();
     let engine_root = repo_root.join("bin/engine/src");
@@ -231,6 +255,26 @@ fn collect_files(root: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn strategy_contract_reference_contains_required_engine_order_fields() {
+        let contract = engine_strategy_contract().unwrap();
+
+        assert!(contract.contains("interface StrategyOrderIntentBase"));
+        for required_field in [
+            "kind: \"order\"",
+            "id: string",
+            "strategy: string",
+            "type: OrderType",
+            "timeframe: string",
+            "completedAtIndex: number",
+        ] {
+            assert!(
+                contract.contains(required_field),
+                "Engine strategy source is missing {required_field}"
+            );
+        }
+    }
 
     #[test]
     fn indexes_and_recovers_contract_knowledge() {

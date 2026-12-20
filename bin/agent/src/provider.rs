@@ -130,7 +130,7 @@ const REVISION_GUIDANCE: &str = "When a previous unapproved candidate is supplie
      use prior turns to preserve the requested change and any timeframe instead of asking \
      the user to repeat them.";
 
-const STRATEGY_CONTRACT_GUIDANCE: &str = "Strategy order sizing depends on the action: open/add may omit quantity to use configured sizing or provide an exact quantity; reduce requires an exact positive quantity; close exits the entire position and must not specify quantity. Use reduce for partial exits. Never include quantity in a close intent or in a shared helper that also emits close intents. Do not use any or type assertions to bypass these rules.";
+const STRATEGY_CONTRACT_GUIDANCE: &str = "Follow the complete authoritative Engine StrategyOrderIntent declaration included in the prompt. Every emitted order must include every required base field; never return partial order objects. completedAtIndex must equal context.index, and timeframe must be one configured by the active Engine. Strategy order sizing depends on the action: open/add may omit quantity to use configured sizing or provide an exact quantity; reduce requires an exact positive quantity; close exits the entire position and must not specify quantity. Use reduce for partial exits. Never include quantity in a close intent or in a shared helper that also emits close intents. Do not use any or type assertions to bypass the Engine contract.";
 
 #[derive(Debug)]
 pub struct ProviderError {
@@ -168,6 +168,7 @@ pub async fn generate_source(
     base_content_hash: &str,
     monaco_version: u64,
     companion_indicators: Option<&str>,
+    engine_strategy_contract: Option<&str>,
     candidate_content: &str,
     revision_candidate: Option<&str>,
     accumulation_decision: Option<bool>,
@@ -214,7 +215,8 @@ pub async fn generate_source(
             readonly BacktestIndicatorValue[] and BacktestStrategyContext and returns \
             BacktestOrderIntent[]. Values contain name, timeframe, value, and completedAtIndex; \
             context contains the current index, symbol, candle, portfolio, and fills. Emit explicit \
-            order intents using positionSide plus action (open/add/reduce/close), and use only \
+            order intents that conform to every required field in the authoritative Engine source, \
+            using positionSide plus action (open/add/reduce/close), and use only \
             completed indicator values. Keep the module self-contained; runtime imports are not supported."
         }
     };
@@ -267,10 +269,16 @@ pub async fn generate_source(
     };
     let contract_reference = match source_kind {
         SourceKind::Indicator => INDICATOR_CONTRACT_REFERENCE,
-        SourceKind::Strategy => {
-            "Use the supplied local Engine references and diagnostics as the source of truth for \
-             the strategy contract."
-        }
+        SourceKind::Strategy => match engine_strategy_contract {
+            Some(contract) if !contract.trim().is_empty() => contract,
+            _ => {
+                return Err(provider_error(
+                    "engine_contract_missing",
+                    "The authoritative Engine strategy contract was not supplied",
+                    false,
+                ));
+            }
+        },
     };
     let source_block = if candidate_content == base_content {
         format!(
@@ -318,7 +326,7 @@ pub async fn generate_source(
         .div_ceil(3);
     let completion_token_budget = primary_provider.max_output_tokens.saturating_mul(2);
     eprintln!(
-        "code generation context prepared: request_id={} generation_attempt={} provider={} model={} source={} prompt_bytes={} estimated_input_tokens={} output_token_budget={} max_context_tokens={} history_messages={} repair_diagnostics={} knowledge_fragments={} memories={} candidate_bytes={} indicators_bytes={}",
+        "code generation context prepared: request_id={} generation_attempt={} provider={} model={} source={} prompt_bytes={} estimated_input_tokens={} output_token_budget={} max_context_tokens={} history_messages={} repair_diagnostics={} knowledge_fragments={} memories={} engine_contract_bytes={} candidate_bytes={} indicators_bytes={}",
         request_id,
         generation_attempt,
         primary_provider.provider_id,
@@ -335,6 +343,7 @@ pub async fn generate_source(
         repair_feedback.len(),
         knowledge.len(),
         memories.len(),
+        engine_strategy_contract.map_or(0, str::len),
         candidate_content.len(),
         companion_indicators.map_or(0, str::len)
     );
@@ -1209,6 +1218,15 @@ mod tests {
 
     #[test]
     fn strategy_prompt_explains_action_specific_quantity_rules() {
+        assert!(
+            STRATEGY_CONTRACT_GUIDANCE
+                .contains("complete authoritative Engine StrategyOrderIntent")
+        );
+        assert!(
+            STRATEGY_CONTRACT_GUIDANCE
+                .contains("Every emitted order must include every required base field")
+        );
+        assert!(STRATEGY_CONTRACT_GUIDANCE.contains("completedAtIndex must equal context.index"));
         assert!(STRATEGY_CONTRACT_GUIDANCE.contains("reduce requires an exact positive quantity"));
         assert!(STRATEGY_CONTRACT_GUIDANCE.contains("close exits the entire position"));
         assert!(STRATEGY_CONTRACT_GUIDANCE.contains("must not specify quantity"));
