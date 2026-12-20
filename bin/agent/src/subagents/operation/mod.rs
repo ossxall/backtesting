@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use tokio::sync::{Semaphore, watch};
@@ -41,6 +41,16 @@ pub(crate) fn spawn_operation(task: OperationTask) {
             deadline,
             cancel_receiver,
         } = task;
+        let request_id = request.request_id.clone();
+        let started = Instant::now();
+        eprintln!(
+            "agent operation started: operation_id={} request_id={} locale={} message_bytes={} history_messages={}",
+            operation_id,
+            request_id,
+            request.locale,
+            request.message.len(),
+            request.conversation_history.len()
+        );
         let deadline = deadline.saturating_sub(unix_now()).max(0) as u64;
         let operation = async {
             let permit = tokio::select! {
@@ -72,6 +82,18 @@ pub(crate) fn spawn_operation(task: OperationTask) {
                 true,
             ),
         };
+        eprintln!(
+            "agent operation completed: operation_id={} request_id={} status={} stage={} error_code={} elapsed_ms={}",
+            operation_id,
+            request_id,
+            outcome.status,
+            outcome.stage,
+            outcome
+                .error
+                .as_ref()
+                .map_or("none", |error| error.code.as_str()),
+            started.elapsed().as_millis()
+        );
         let result_ttl_seconds = if outcome.status == "awaiting_user" {
             config.agent.proposal_ttl_seconds
         } else {

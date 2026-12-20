@@ -66,6 +66,11 @@ provider's next request according to `Retry-After` when supplied. Automatic Engi
 repair is capped at three retries with increasing delays. Semantic-memory
 reindexing processes at most one 32-memory batch per retrieval, and automatic
 session analysis has a one-minute cooldown so new interactions are coalesced.
+Code-generation stderr logs correlate provider calls and Engine validation by
+`operation_id`, `request_id`, and generation attempt. They include provider/model,
+context and candidate sizes, candidate hashes, timings, and bounded Engine diagnostics;
+prompts and generated source are not logged, and diagnostic values matching
+known credential patterns are redacted.
 Chat completions use typed OpenAI-compatible request/response models. Code
 generation uses the selected provider's
 configured `max_output_tokens` value as its

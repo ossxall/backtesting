@@ -157,6 +157,7 @@ struct ProviderCompletion {
 pub async fn generate_source(
     providers: &[ChatProvider],
     request_id: &str,
+    generation_attempt: usize,
     source_kind: SourceKind,
     locale: &str,
     current_backtest: &str,
@@ -316,9 +317,38 @@ pub async fn generate_source(
         .saturating_add(history_bytes)
         .div_ceil(3);
     let completion_token_budget = primary_provider.max_output_tokens.saturating_mul(2);
+    eprintln!(
+        "code generation context prepared: request_id={} generation_attempt={} provider={} model={} source={} prompt_bytes={} estimated_input_tokens={} output_token_budget={} max_context_tokens={} history_messages={} repair_diagnostics={} knowledge_fragments={} memories={} candidate_bytes={} indicators_bytes={}",
+        request_id,
+        generation_attempt,
+        primary_provider.provider_id,
+        primary_provider.model,
+        path,
+        system
+            .len()
+            .saturating_add(prompt.len())
+            .saturating_add(history_bytes),
+        estimated_input_tokens,
+        completion_token_budget,
+        max_context_tokens,
+        conversation_history.len(),
+        repair_feedback.len(),
+        knowledge.len(),
+        memories.len(),
+        candidate_content.len(),
+        companion_indicators.map_or(0, str::len)
+    );
     if estimated_input_tokens.saturating_add(completion_token_budget as usize)
         > max_context_tokens as usize
     {
+        eprintln!(
+            "code generation rejected before provider call: request_id={} generation_attempt={} reason=context_limit_exceeded estimated_input_tokens={} output_token_budget={} max_context_tokens={}",
+            request_id,
+            generation_attempt,
+            estimated_input_tokens,
+            completion_token_budget,
+            max_context_tokens
+        );
         return Err(provider_error(
             "context_limit_exceeded",
             "The conversation, request, and source code exceed the configured provider context limit",
@@ -330,6 +360,7 @@ pub async fn generate_source(
     let response_content = request_indicator_completion(
         providers,
         request_id,
+        generation_attempt,
         "initial",
         &initial_request,
         max_response_bytes,
@@ -339,15 +370,22 @@ pub async fn generate_source(
         Ok(response_content) => {
             match parse_generated_source(&response_content.content, locale, source_kind) {
                 Ok(generated) => (generated, response_content),
-                Err(_) => {
+                Err(error) => {
+                    eprintln!(
+                        "chat completion parse failed: request_id={} generation_attempt={} phase=initial failure_code={}",
+                        request_id, generation_attempt, error.code
+                    );
                     log_indicator_response_diagnostics(
                         request_id,
+                        generation_attempt,
                         "initial",
+                        source_kind,
                         &response_content.content,
                     );
                     retry_indicator_format(
                         providers,
                         request_id,
+                        generation_attempt,
                         &system,
                         &prompt,
                         conversation_history,
@@ -360,9 +398,14 @@ pub async fn generate_source(
             }
         }
         Err(error) if error.code == "provider_response_invalid" => {
+            eprintln!(
+                "chat completion unusable; format retry queued: request_id={} generation_attempt={} phase=initial failure_code={}",
+                request_id, generation_attempt, error.code
+            );
             retry_indicator_format(
                 providers,
                 request_id,
+                generation_attempt,
                 &system,
                 &prompt,
                 conversation_history,
@@ -372,8 +415,23 @@ pub async fn generate_source(
             )
             .await?
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            eprintln!(
+                "chat completion failed: request_id={} generation_attempt={} failure_code={} retryable={}",
+                request_id, generation_attempt, error.code, error.retryable
+            );
+            return Err(error);
+        }
     };
+    eprintln!(
+        "chat completion parsed: request_id={} generation_attempt={} provider={} model={} response_kind={} candidate_bytes={}",
+        request_id,
+        generation_attempt,
+        used_provider.provider_id,
+        used_provider.model_id,
+        generated.kind,
+        generated.content.as_deref().map_or(0, str::len)
+    );
     match generated.kind.as_str() {
         "message" | "clarification" => {
             let message = generated
@@ -535,11 +593,15 @@ fn build_indicator_request(
 async fn request_indicator_completion(
     providers: &[ChatProvider],
     request_id: &str,
+    generation_attempt: usize,
     attempt: &'static str,
     request: &ChatCompletionRequest,
     max_response_bytes: usize,
 ) -> std::result::Result<ProviderCompletion, ProviderError> {
-    eprintln!("chat completion started: request_id={request_id} attempt={attempt}");
+    let started = std::time::Instant::now();
+    eprintln!(
+        "chat completion started: request_id={request_id} generation_attempt={generation_attempt} phase={attempt}"
+    );
     let request = serde_json::to_value(request).map_err(|_| {
         provider_error(
             "provider_request_invalid",
@@ -556,17 +618,24 @@ async fn request_indicator_completion(
     .await
     .map_err(|error| {
         log_openrouter_failure("indicator_generation", error.code, None);
+        eprintln!(
+            "chat completion request failed: request_id={request_id} generation_attempt={generation_attempt} phase={attempt} failure_code={} retryable={}",
+            error.code, error.retryable
+        );
         provider_error(error.code, &error.message, error.retryable)
     })?;
     eprintln!(
-        "chat completion response: request_id={request_id} attempt={attempt} provider={} status={}",
-        response.provider_id, response.status
+        "chat completion response: request_id={request_id} generation_attempt={generation_attempt} phase={attempt} provider={} model={} status={} elapsed_ms={}",
+        response.provider_id,
+        response.model_id,
+        response.status,
+        started.elapsed().as_millis()
     );
     let bytes = response.bytes;
     let envelope: Value = serde_json::from_slice(&bytes).map_err(|_| {
         log_openrouter_failure("indicator_generation", "invalid_response_envelope", None);
         eprintln!(
-            "chat response envelope was invalid JSON: request_id={request_id} attempt={attempt} response_bytes={}",
+            "chat response envelope was invalid JSON: request_id={request_id} generation_attempt={generation_attempt} phase={attempt} response_bytes={}",
             bytes.len()
         );
         provider_error(
@@ -578,7 +647,7 @@ async fn request_indicator_completion(
     let completion: CompletionsResponse = serde_json::from_value(envelope.clone()).map_err(|_| {
         log_openrouter_failure("indicator_generation", "invalid_response_schema", None);
         eprintln!(
-            "chat response did not match the typed completion schema: request_id={request_id} attempt={attempt} response_bytes={}",
+            "chat response did not match the typed completion schema: request_id={request_id} generation_attempt={generation_attempt} phase={attempt} response_bytes={}",
             bytes.len()
         );
         provider_error(
@@ -587,12 +656,18 @@ async fn request_indicator_completion(
             false,
         )
     })?;
-    log_openrouter_content_details(request_id, attempt, &envelope, bytes.len());
+    log_openrouter_content_details(
+        request_id,
+        generation_attempt,
+        attempt,
+        &envelope,
+        bytes.len(),
+    );
     let content = extract_openrouter_content(&completion).ok_or_else(|| {
         let category = openrouter_content_failure_category(&envelope);
         log_openrouter_failure("indicator_generation", category, None);
         eprintln!(
-            "chat response had no usable text content: request_id={request_id} attempt={attempt} category={category} response_bytes={}",
+            "chat response had no usable text content: request_id={request_id} generation_attempt={generation_attempt} phase={attempt} category={category} response_bytes={}",
             bytes.len()
         );
         provider_error(
@@ -612,6 +687,7 @@ async fn request_indicator_completion(
 async fn retry_indicator_format(
     providers: &[ChatProvider],
     request_id: &str,
+    generation_attempt: usize,
     system: &str,
     prompt: &str,
     conversation_history: &[ConversationMessage],
@@ -620,7 +696,9 @@ async fn retry_indicator_format(
     max_response_bytes: usize,
 ) -> std::result::Result<(GeneratedIndicator, ProviderCompletion), ProviderError> {
     log_openrouter_failure("indicator_generation", "invalid_response_retrying", None);
-    eprintln!("chat provider format retry started: request_id={request_id}");
+    eprintln!(
+        "chat provider format retry started: request_id={request_id} generation_attempt={generation_attempt}"
+    );
     let correction_prompt = format!(
         "{prompt}\n\n\
          FORMAT CORRECTION: Your previous response payload could not be read as a valid \
@@ -646,6 +724,7 @@ async fn retry_indicator_format(
     let corrected_content = request_indicator_completion(
         providers,
         request_id,
+        generation_attempt,
         "format_retry",
         &corrected_request,
         max_response_bytes,
@@ -653,16 +732,24 @@ async fn retry_indicator_format(
     .await?;
     match parse_generated_source(&corrected_content.content, locale, source_kind) {
         Ok(generated) => {
-            eprintln!("chat provider format retry succeeded: request_id={request_id}");
+            eprintln!(
+                "chat provider format retry succeeded: request_id={request_id} generation_attempt={generation_attempt}"
+            );
             Ok((generated, corrected_content))
         }
         Err(error) => {
             log_indicator_response_diagnostics(
                 request_id,
+                generation_attempt,
                 "format_retry",
+                source_kind,
                 &corrected_content.content,
             );
             log_openrouter_failure("indicator_generation", "invalid_response_format", None);
+            eprintln!(
+                "chat provider format retry failed: request_id={request_id} generation_attempt={generation_attempt} failure_code={}",
+                error.code
+            );
             Err(error)
         }
     }
@@ -680,7 +767,13 @@ fn extract_openrouter_content(completion: &CompletionsResponse) -> Option<String
     })
 }
 
-fn log_indicator_response_diagnostics(request_id: &str, attempt: &str, content: &str) {
+fn log_indicator_response_diagnostics(
+    request_id: &str,
+    generation_attempt: usize,
+    attempt: &str,
+    source_kind: SourceKind,
+    content: &str,
+) {
     let parsed = serde_json::from_str::<Value>(content).ok();
     let root_type = match parsed.as_ref() {
         Some(Value::Object(_)) => "object",
@@ -703,12 +796,13 @@ fn log_indicator_response_diagnostics(request_id: &str, attempt: &str, content: 
         })
         .unwrap_or("missing");
     let json_object_candidates = content.match_indices('{').count().min(999);
+    let has_expected_factory = content.contains(source_kind.factory());
     eprintln!(
-        "chat provider output parse diagnostics: request_id={request_id} attempt={attempt} response_bytes={} root_type={root_type} kind={kind} json_object_candidates={json_object_candidates} json_fence={} typescript_fence={} has_create_indicators={}",
+        "chat provider output parse diagnostics: request_id={request_id} generation_attempt={generation_attempt} phase={attempt} source={} response_bytes={} root_type={root_type} kind={kind} json_object_candidates={json_object_candidates} json_fence={} typescript_fence={} has_expected_factory={has_expected_factory}",
+        source_kind.path(),
         content.len(),
         content.contains("```json"),
         extract_typescript_code_fence(content).is_some(),
-        content.contains("createIndicators"),
     );
 }
 
@@ -762,6 +856,7 @@ fn has_openrouter_reasoning(message: &Value) -> bool {
 
 fn log_openrouter_content_details(
     request_id: &str,
+    generation_attempt: usize,
     attempt: &str,
     envelope: &Value,
     response_bytes: usize,
@@ -804,7 +899,7 @@ fn log_openrouter_content_details(
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     eprintln!(
-        "chat provider content diagnostics: request_id={request_id} attempt={attempt} response_bytes={response_bytes} finish_reason={finish_reason} completion_tokens={completion_tokens} reasoning_tokens={reasoning_tokens} reasoning_present={} reasoning_bytes={} tool_call_count={tool_call_count}",
+        "chat provider content diagnostics: request_id={request_id} generation_attempt={generation_attempt} phase={attempt} response_bytes={response_bytes} finish_reason={finish_reason} completion_tokens={completion_tokens} reasoning_tokens={reasoning_tokens} reasoning_present={} reasoning_bytes={} tool_call_count={tool_call_count}",
         reasoning_present, reasoning_bytes,
     );
 }

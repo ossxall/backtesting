@@ -1,7 +1,10 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::{sync::watch, task::JoinSet};
 use uuid::Uuid;
 
@@ -630,9 +633,15 @@ async fn run_generation(
 
     loop {
         if tokio::time::Instant::now() >= repair_deadline {
+            eprintln!(
+                "automatic code repair stopped: request_id={} reason=deadline generation_attempts={}",
+                request_id,
+                validation_attempt.saturating_add(1)
+            );
             return Ok(validation_repair_timeout(&request.locale));
         }
         if validation_attempt > MAX_VALIDATION_REPAIR_RETRIES {
+            log_repair_exhausted(&request_id, validation_attempt, "loop_guard");
             return Ok(validation_repair_exhausted(&request.locale));
         }
         if contains_secret_material(&candidate_content) {
@@ -654,11 +663,25 @@ async fn run_generation(
             },
             (50 + validation_attempt.saturating_mul(15).min(45)) as u8,
         )?;
+        let generation_attempt = validation_attempt.saturating_add(1);
+        eprintln!(
+            "code generation started: request_id={} generation_attempt={} source={} repair_feedback_count={} context_fragments={} memories={} history_messages={} current_candidate_bytes={} current_candidate_sha256={}",
+            request_id,
+            generation_attempt,
+            source_kind.path(),
+            repair_feedback.len(),
+            fragments.len(),
+            memories.len(),
+            request.conversation_history.len(),
+            candidate_content.len(),
+            sha256_hex(candidate_content.as_bytes())
+        );
         let mut tasks = JoinSet::new();
         subagents::coding::spawn_generate(
             &mut tasks,
             providers.clone(),
             request_id.clone(),
+            generation_attempt,
             source_kind,
             locale.clone(),
             current_backtest.map_or_else(
@@ -704,6 +727,14 @@ async fn run_generation(
                 match generated {
                     Some(Ok(Ok(generated))) => generated,
                     Some(Ok(Err(error))) if queue_provider_repair(&error, &mut repair_feedback) => {
+                        eprintln!(
+                            "code generation repair queued: request_id={} generation_attempt={} failure_code={} retryable={} feedback_count={}",
+                            request_id,
+                            generation_attempt,
+                            error.code,
+                            error.retryable,
+                            repair_feedback.len()
+                        );
                         if error.code == "provider_response_invalid"
                             || error.code == "provider_output_invalid"
                         {
@@ -715,6 +746,7 @@ async fn run_generation(
                         }
                         validation_attempt = validation_attempt.saturating_add(1);
                         if validation_attempt > MAX_VALIDATION_REPAIR_RETRIES {
+                            log_repair_exhausted(&request_id, validation_attempt, "provider_response");
                             return Ok(validation_repair_exhausted(&request.locale));
                         }
                         if let Some(outcome) = wait_before_validation_repair(
@@ -730,9 +762,33 @@ async fn run_generation(
                         continue;
                     }
                     Some(Ok(Err(error))) => {
+                        eprintln!(
+                            "code generation failed: request_id={} generation_attempt={} failure_code={} retryable={}",
+                            request_id,
+                            generation_attempt,
+                            error.code,
+                            error.retryable
+                        );
                         return Ok(provider_failure(&request.locale, error));
                     }
-                    Some(Err(_)) | None => {
+                    Some(Err(error)) => {
+                        eprintln!(
+                            "coding subagent failed: request_id={} generation_attempt={} detail={}",
+                            request_id,
+                            generation_attempt,
+                            safe_log_detail(&error.to_string())
+                        );
+                        return Ok(WorkflowOutcome::failed(
+                            "coding_subagent_failed",
+                            localize(&request.locale, "The code assistant could not complete the request."),
+                            true,
+                        ));
+                    }
+                    None => {
+                        eprintln!(
+                            "coding subagent returned no result: request_id={} generation_attempt={}",
+                            request_id, generation_attempt
+                        );
                         return Ok(WorkflowOutcome::failed(
                             "coding_subagent_failed",
                             localize(&request.locale, "The code assistant could not complete the request."),
@@ -743,6 +799,26 @@ async fn run_generation(
             }
         };
 
+        let generated_candidate = generated.candidate_content.as_deref().unwrap_or_default();
+        eprintln!(
+            "code generation parsed: request_id={} generation_attempt={} provider={} model={} response_kind={} proposal={} candidate_bytes={} candidate_sha256={}",
+            request_id,
+            generation_attempt,
+            generated.provider_id,
+            generated.model_id,
+            if generated.proposal.is_some() {
+                "proposal"
+            } else {
+                "message"
+            },
+            generated.proposal.is_some(),
+            generated_candidate.len(),
+            if generated_candidate.is_empty() {
+                "none".to_owned()
+            } else {
+                sha256_hex(generated_candidate.as_bytes())
+            }
+        );
         store.update_operation_provider(
             operation_id,
             generated.provider_id,
@@ -751,8 +827,15 @@ async fn run_generation(
         )?;
 
         if generated.proposal.is_none() && queue_non_proposal_repair(&mut repair_feedback) {
+            eprintln!(
+                "code generation repair queued: request_id={} generation_attempt={} reason=no_proposal feedback_count={}",
+                request_id,
+                generation_attempt,
+                repair_feedback.len()
+            );
             validation_attempt = validation_attempt.saturating_add(1);
             if validation_attempt > MAX_VALIDATION_REPAIR_RETRIES {
+                log_repair_exhausted(&request_id, validation_attempt, "no_proposal");
                 return Ok(validation_repair_exhausted(&request.locale));
             }
             if let Some(outcome) = wait_before_validation_repair(
@@ -814,11 +897,31 @@ async fn run_generation(
             "engine_validation",
             (60 + validation_attempt.saturating_mul(15).min(38)) as u8,
         )?;
+        let candidate_sha256 = sha256_hex(next_candidate.as_bytes());
+        let validation_started = Instant::now();
+        eprintln!(
+            "engine candidate validation started: request_id={} generation_attempt={} source={} revision={} candidate_bytes={} candidate_sha256={} indicators_bytes={}",
+            request_id,
+            generation_attempt,
+            source_kind.path(),
+            workspace_revision,
+            next_candidate.len(),
+            candidate_sha256,
+            companion_indicators.as_ref().map_or(0, String::len)
+        );
         let validation = tokio::select! {
             _ = tokio::time::sleep_until(repair_deadline) => {
+                eprintln!(
+                    "engine candidate validation interrupted: request_id={} generation_attempt={} reason=deadline",
+                    request_id, generation_attempt
+                );
                 return Ok(validation_repair_timeout(&request.locale));
             }
             _ = cancellation.changed() => {
+                eprintln!(
+                    "engine candidate validation interrupted: request_id={} generation_attempt={} reason=cancelled",
+                    request_id, generation_attempt
+                );
                 return Ok(WorkflowOutcome::failed(
                     "cancelled",
                     localize(&request.locale, "Operation cancelled."),
@@ -834,8 +937,25 @@ async fn run_generation(
             ) => validation,
         };
         let validation = match validation {
-            Ok(validation) => validation,
+            Ok(validation) => {
+                log_engine_validation_result(
+                    &request_id,
+                    generation_attempt,
+                    source_kind,
+                    &next_candidate,
+                    &validation,
+                    validation_started.elapsed(),
+                );
+                validation
+            }
             Err(error) => {
+                eprintln!(
+                    "engine candidate validation request failed: request_id={} generation_attempt={} elapsed_ms={} detail={}",
+                    request_id,
+                    generation_attempt,
+                    validation_started.elapsed().as_millis(),
+                    safe_log_detail(&format!("{error:#}"))
+                );
                 let message = if request.locale.to_lowercase().starts_with("es") {
                     format!("No se pudo completar la validación del Engine: {error:#}")
                 } else {
@@ -914,6 +1034,12 @@ async fn run_generation(
             .iter()
             .any(|error| error.contains(other_path) || error.starts_with("Aggregator:"))
         {
+            eprintln!(
+                "automatic code repair stopped: request_id={} generation_attempt={} reason=diagnostics_outside_proposed_file diagnostic_count={}",
+                request_id,
+                generation_attempt,
+                validation.errors.len()
+            );
             return Ok(WorkflowOutcome::failed(
                 "workspace_validation_failed",
                 localize(
@@ -923,10 +1049,18 @@ async fn run_generation(
                 false,
             ));
         }
+        eprintln!(
+            "code generation repair queued: request_id={} generation_attempt={} reason=engine_validation diagnostic_count={} next_repair={}",
+            request_id,
+            generation_attempt,
+            validation.errors.len(),
+            validation_attempt.saturating_add(1)
+        );
         candidate_content = next_candidate;
         repair_feedback = validation.errors;
         validation_attempt = validation_attempt.saturating_add(1);
         if validation_attempt > MAX_VALIDATION_REPAIR_RETRIES {
+            log_repair_exhausted(&request_id, validation_attempt, "engine_validation");
             return Ok(validation_repair_exhausted(&request.locale));
         }
         if let Some(outcome) = wait_before_validation_repair(
@@ -984,6 +1118,90 @@ fn validation_repair_exhausted(locale: &str) -> WorkflowOutcome {
         ),
         false,
     )
+}
+
+const MAX_LOGGED_ENGINE_DIAGNOSTICS: usize = 20;
+const MAX_LOGGED_DIAGNOSTIC_BYTES: usize = 1_024;
+const MAX_LOGGED_DIAGNOSTIC_OUTPUT_BYTES: usize = 1_088;
+
+fn log_engine_validation_result(
+    request_id: &str,
+    generation_attempt: usize,
+    source_kind: SourceKind,
+    candidate: &str,
+    validation: &engine_validation::ValidationResult,
+    elapsed: Duration,
+) {
+    eprintln!(
+        "engine candidate validation completed: request_id={} generation_attempt={} source={} valid={} elapsed_ms={} candidate_bytes={} candidate_sha256={} diagnostic_count={}",
+        request_id,
+        generation_attempt,
+        source_kind.path(),
+        validation.valid,
+        elapsed.as_millis(),
+        candidate.len(),
+        sha256_hex(candidate.as_bytes()),
+        validation.errors.len()
+    );
+
+    for (index, diagnostic) in validation
+        .errors
+        .iter()
+        .take(MAX_LOGGED_ENGINE_DIAGNOSTICS)
+        .enumerate()
+    {
+        eprintln!(
+            "engine validation diagnostic: request_id={} generation_attempt={} index={} detail={}",
+            request_id,
+            generation_attempt,
+            index + 1,
+            safe_log_detail(diagnostic)
+        );
+    }
+
+    if validation.errors.len() > MAX_LOGGED_ENGINE_DIAGNOSTICS {
+        eprintln!(
+            "engine validation diagnostics omitted: request_id={} generation_attempt={} omitted_count={}",
+            request_id,
+            generation_attempt,
+            validation.errors.len() - MAX_LOGGED_ENGINE_DIAGNOSTICS
+        );
+    }
+}
+
+fn log_repair_exhausted(request_id: &str, generation_attempts: usize, reason: &str) {
+    eprintln!(
+        "automatic code repair stopped: request_id={} reason={} generation_attempts={} max_repairs={}",
+        request_id, reason, generation_attempts, MAX_VALIDATION_REPAIR_RETRIES
+    );
+}
+
+fn safe_log_detail(value: &str) -> String {
+    if contains_secret_material(value) {
+        return "\"<redacted: possible secret material>\"".to_owned();
+    }
+
+    let mut end = value.len().min(MAX_LOGGED_DIAGNOSTIC_BYTES);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    let input_truncated = end < value.len();
+    let mut detail = format!("{:?}", &value[..end]);
+    let mut output_end = detail
+        .len()
+        .min(MAX_LOGGED_DIAGNOSTIC_OUTPUT_BYTES.saturating_sub(16));
+    while !detail.is_char_boundary(output_end) {
+        output_end -= 1;
+    }
+    let output_truncated = output_end < detail.len();
+    if output_truncated {
+        detail.truncate(output_end);
+    }
+    let truncated = input_truncated || output_truncated;
+    if truncated {
+        detail.push_str(" [truncated]");
+    }
+    detail
 }
 
 fn queue_provider_repair(error: &ProviderError, repair_feedback: &mut Vec<String>) -> bool {
@@ -1341,6 +1559,20 @@ mod tests {
             validation_repair_exhausted("es").error.unwrap().code,
             "validation_repair_limit"
         );
+    }
+
+    #[test]
+    fn log_details_redact_secrets_escape_newlines_and_bound_output() {
+        assert!(safe_log_detail("authorization: Bearer abcdefghijklmnop").contains("<redacted"));
+
+        let escaped = safe_log_detail("first line\nsecond line");
+        assert!(escaped.contains("\\n"));
+        assert!(!escaped.contains('\n'));
+
+        let oversized = "x".repeat(MAX_LOGGED_DIAGNOSTIC_BYTES + 1);
+        let bounded = safe_log_detail(&oversized);
+        assert!(bounded.ends_with("[truncated]"));
+        assert!(bounded.len() < MAX_LOGGED_DIAGNOSTIC_BYTES + 32);
     }
 
     #[test]

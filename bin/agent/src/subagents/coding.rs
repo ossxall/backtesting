@@ -12,6 +12,7 @@ pub(crate) fn spawn_generate(
     tasks: &mut JoinSet<std::result::Result<GeneratedResponse, ProviderError>>,
     providers: Vec<ChatProvider>,
     request_id: String,
+    generation_attempt: usize,
     source_kind: SourceKind,
     locale: String,
     current_backtest: String,
@@ -35,6 +36,7 @@ pub(crate) fn spawn_generate(
         provider::generate_source(
             &providers,
             &request_id,
+            generation_attempt,
             source_kind,
             &locale,
             &current_backtest,
