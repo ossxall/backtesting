@@ -257,14 +257,14 @@ mod tests {
         let server = serve_once(
             listener,
             "selected-test-key",
-            "deepseek-v4.1-flash-free",
+            "deepseek-v4.1-flash",
             "402 Payment Required",
             r#"{"error":"payment required"}"#,
         );
         let provider = ChatProvider {
             provider_id: "opencode",
             endpoint,
-            model: "deepseek-v4.1-flash-free".to_owned(),
+            model: "deepseek-v4.1-flash".to_owned(),
             api_key: "selected-test-key".to_owned(),
             timeout_seconds: 5,
             max_context_tokens: 16_000,

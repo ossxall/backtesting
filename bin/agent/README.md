@@ -145,8 +145,9 @@ warning-only mode as meeting the memory acceptance criterion.
 
 - `development` uses exactly one chat provider, selected by
   `profiles.development.provider` in `config.toml`. The checked-in selection is
-  OpenCode with `deepseek-v4.1-flash-free`; OpenRouter remains available as an
-  alternative by selecting `openrouter`. There is no automatic failover.
+  OpenCode with DeepSeek V4.1 Flash 1214 (`deepseek-v4.1-flash`); OpenRouter
+  remains available as an alternative by selecting `openrouter`. There is no
+  automatic failover.
   Chat credentials stay in environment variables. Embeddings always use
   OpenCode with `qwen3-embedding-8b`.
 - `production_mock` performs no network calls and does not provide real

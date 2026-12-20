@@ -67,7 +67,7 @@ x_title = "Backtesting agent test"
 
 [profiles.development.opencode]
 endpoint = "https://opencode.ai/inference/openai/v1/chat/completions"
-model = "deepseek-v4.1-flash-free"
+model = "deepseek-v4.1-flash"
 api_key_env = "OPENCODE_API_KEY"
 timeout_seconds = 120
 max_context_tokens = 16000

@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::{fs, path::Path};
 
 const OPENCODE_CHAT_ENDPOINT: &str = "https://opencode.ai/inference/openai/v1/chat/completions";
-const OPENCODE_CHAT_MODEL: &str = "deepseek-v4.1-flash-free";
+const OPENCODE_CHAT_MODEL: &str = "deepseek-v4.1-flash";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -675,12 +675,12 @@ mod tests {
         assert_eq!(config.profiles.development.provider, "opencode");
         assert_eq!(
             config.profiles.development.opencode.as_ref().unwrap().model,
-            "deepseek-v4.1-flash-free"
+            "deepseek-v4.1-flash"
         );
         assert!(config.profiles.development.openrouter.is_some());
         assert_eq!(
             config.profiles.development.configured_chat_providers(),
-            vec![("opencode", "deepseek-v4.1-flash-free")]
+            vec![("opencode", "deepseek-v4.1-flash")]
         );
         config.profiles.development.provider = "openrouter".to_owned();
         assert_eq!(
