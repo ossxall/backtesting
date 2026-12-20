@@ -4053,6 +4053,7 @@ export interface IndicatorValue {
 
 export interface IndicatorState {
   version: 2;
+  configuredIndicators?: Array<{ name: string; timeframe: string }>;
   latestByIndicatorAndTimeframe: Record<string, Record<string, IndicatorValue>>;
   updaterStates: Record<string, unknown>;
 }
@@ -4152,6 +4153,10 @@ export class Indicators {
   getOldState(): IndicatorState {
     return {
       version: 2,
+      configuredIndicators: [...this.timeframesByIndicator].flatMap(
+        ([name, timeframes]) =>
+          [...timeframes].map((timeframe) => ({ name, timeframe })),
+      ),
       latestByIndicatorAndTimeframe: structuredClone(
         this.latestByIndicatorAndTimeframe,
       ),
@@ -5496,6 +5501,7 @@ test("drops the removed metric from the previous indicator snapshot format", () 
 
   assert.deepEqual(indicators.getOldState(), {
     version: 2,
+    configuredIndicators: [],
     latestByIndicatorAndTimeframe: {},
     updaterStates: {},
   });
@@ -5552,6 +5558,10 @@ test("Indicators.update runs only the updaters owned by a completed bar timefram
     makeUpdater("first"),
     makeUpdater("second"),
   ]);
+  assert.deepEqual(indicators.getOldState().configuredIndicators, [
+    { name: "first", timeframe: "5m" },
+    { name: "second", timeframe: "5m" },
+  ]);
   const bar: CompletedBar = {
     timeframe: "5m",
     bucketStart: 0,
@@ -5579,6 +5589,10 @@ test("Indicators.update runs only the updaters owned by a completed bar timefram
     Object.keys(indicators.getOldState().latestByIndicatorAndTimeframe).sort(),
     ["first", "second"],
   );
+  assert.deepEqual(indicators.getOldState().configuredIndicators, [
+    { name: "first", timeframe: "5m" },
+    { name: "second", timeframe: "5m" },
+  ]);
 });
 
 test("persisted user indicator state resumes identically after an engine restore", () => {
