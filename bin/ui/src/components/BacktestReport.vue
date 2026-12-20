@@ -364,6 +364,7 @@ function formatDate(timestamp: number): string {
         :columns="columns"
         sticky
         class="max-h-[min(32vh,22rem)]"
+        :ui="{ root: 'overflow-x-auto overflow-y-scroll' }"
         :empty-state="{ icon: 'i-lucide-chart-no-axes-combined', label: 'No executions yet.' }"
       />
       <div
