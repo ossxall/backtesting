@@ -1003,6 +1003,46 @@ async function togglePlayback() {
   await updatePlayback(!isPlaying.value);
 }
 
+function handlePlaybackShortcut(event: KeyboardEvent): void {
+  const isPlaybackShortcut =
+    event.code === "Space" || event.key === " ";
+  const isNavigationShortcut =
+    event.key === "ArrowLeft" || event.key === "ArrowRight";
+  if (
+    (!isPlaybackShortcut && !isNavigationShortcut) ||
+    event.repeat ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.defaultPrevented
+  ) {
+    return;
+  }
+
+  const isInteractiveTarget = (target: EventTarget | null): boolean =>
+    target instanceof HTMLElement &&
+    (target.isContentEditable ||
+      target.closest(
+        'input, textarea, select, button, a, [role="button"], [role="slider"], [role="textbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"]',
+      ) !== null);
+
+  if (
+    isInteractiveTarget(event.target) ||
+    isInteractiveTarget(document.activeElement)
+  ) {
+    return;
+  }
+
+  event.preventDefault();
+  if (isPlaybackShortcut) {
+    void togglePlayback();
+  } else if (event.key === "ArrowLeft") {
+    void stepPrev();
+  } else {
+    void stepNext();
+  }
+}
+
 async function updatePlayback(playing: boolean): Promise<boolean> {
   if (
     workspaceReplayBusy.value ||
@@ -1513,6 +1553,7 @@ const showInitialLoading = computed(
 );
 
 onMounted(() => {
+  window.addEventListener("keydown", handlePlaybackShortcut);
   restoreChartLayout();
   try {
     playGuideVisible.value =
@@ -1567,6 +1608,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   mounted = false;
+  window.removeEventListener("keydown", handlePlaybackShortcut);
   destroyChartGrid();
   if (speedUpdateTimeout !== null) {
     window.clearTimeout(speedUpdateTimeout);
