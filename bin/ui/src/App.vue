@@ -1995,31 +1995,36 @@ watch(timeframeRemovalOpen, (open) => {
                 store.loading ||
                 workspaceReplayBusy ||
                 store.error ||
-                animationIsPaused
+                animationIsPaused ||
+                store.atDatasetEnd
               "
               class="header-status-badge"
               :color="
                 store.error
                   ? 'error'
-                  : isPlaying
+                  : store.atDatasetEnd
                     ? 'success'
-                    : animationIsPaused
-                      ? 'neutral'
-                      : 'warning'
+                    : isPlaying
+                      ? 'success'
+                      : animationIsPaused
+                        ? 'neutral'
+                        : 'warning'
               "
-              variant="soft"
+              variant="subtle"
               size="sm"
             >
               {{
                 store.error
                   ? "Error"
-                  : workspaceReplayBusy
-                    ? "Recalculating"
-                    : isPlaying
-                      ? "playing"
-                      : animationIsPaused
-                        ? "Paused"
-                        : "Processing"
+                  : store.atDatasetEnd
+                    ? "Finished"
+                    : workspaceReplayBusy
+                      ? "Recalculating"
+                      : isPlaying
+                        ? "playing"
+                        : animationIsPaused
+                          ? "Paused"
+                          : "Processing"
               }}
             </UBadge>
             <div
