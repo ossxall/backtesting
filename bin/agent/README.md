@@ -26,10 +26,12 @@ The launcher creates `bin/agent/config.toml` from the example when needed,
 generates a temporary session token, and starts the Rust agent. It keeps the
 token in a private runtime directory while running; Vite's `/agent` proxy reads
 it automatically when forwarding requests, so no manual token copying is needed.
-Start the UI separately as usual. Export `OPENROUTER_API_KEY` before starting to
-enable remote generation and semantic memory search; the launcher never prompts
-for it. When enabled, requests are sent to OpenRouter without a per-request
-confirmation.
+Start the UI separately as usual. Export `OPENROUTER_API_KEY` for the primary
+chat provider and `OPENCODE_API_KEY` for the configured OpenCode fallback. The
+launcher never prompts for keys. If both are present, OpenRouter is tried first;
+OpenCode is used when OpenRouter returns a transient failure. If only the
+OpenCode key is present, chat requests use it directly. Remote requests are sent
+without a per-request confirmation.
 
 Open `http://localhost:5173`. The configured `allowed_ui_origin` must exactly
 match the UI origin. The runtime token is private to the local user and removed
@@ -56,17 +58,18 @@ full Repomix file on every request. Before generation, the local knowledge index
 is refreshed if the Engine source revision changed, and retrieval excludes
 Engine fragments indexed from any other revision. Regenerate the Repomix after
 editing Engine source; until it matches, generation proceeds without its summary.
-OpenRouter transport failures and non-success HTTP statuses are logged to
-stderr with only the operation category and, when available, the HTTP status;
-request and response contents are not logged.
-OpenRouter requests from foreground and background agent features share a
-process-wide one-request-per-second pacing gate; HTTP 429 responses also defer
-the next request according to `Retry-After` when supplied. Automatic Engine
+Chat-provider transport failures and non-success HTTP statuses are logged to
+stderr without request or response contents. A retryable OpenRouter failure
+(timeout, connection failure, HTTP 402/429, or 5xx) triggers the OpenCode fallback;
+other HTTP errors do not. Requests share a pacing schedule per provider
+(including OpenCode chat and embeddings), and HTTP 429 responses defer that
+provider's next request according to `Retry-After` when supplied. Automatic Engine
 repair is capped at three retries with increasing delays. Semantic-memory
 reindexing processes at most one 32-memory batch per retrieval, and automatic
 session analysis has a one-minute cooldown so new interactions are coalesced.
-OpenRouter completions use `openrouter-rs` typed request/response models.
-Code generation uses the configured `max_output_tokens` value as its
+Chat completions use `openrouter-rs` typed request/response models with a shared
+OpenAI-compatible transport. Code generation uses the active provider's
+configured `max_output_tokens` value as its
 reasoning-token limit and allows an equal additional completion budget for the
 answer. Playback classification uses a smaller, separately bounded budget.
 Reasoning stays separate from the answer and is never treated as generated source
@@ -101,28 +104,29 @@ subagent can update or remove obsolete memories. Analysis progress is recorded
 separately so unchanged sessions are not repeatedly sent.
 
 Relevant memories are also included in remote code-generation prompts and,
-when enabled, are sent to OpenRouter for embeddings. Therefore session analysis
-and memory use may send non-sensitive conversation content and memory
-titles/content to the configured provider; do not save or discuss sensitive
-information while these features are enabled. The example configuration leaves
-automatic learning disabled; the checked-in development configuration enables
-it. `/agent/v1/data` deletion removes agent transcripts, memories, and
+when enabled, are sent to OpenCode for embeddings. Code generation, playback
+classification, memory session analysis, and Engine architecture analysis use
+the configured OpenRouter → OpenCode chat-provider chain. Therefore these
+features may send non-sensitive conversation content, source excerpts, and
+memory titles/content to whichever provider handles the request; do not save or
+discuss sensitive information while they are enabled. The example configuration
+leaves automatic learning disabled; the checked-in development configuration
+enables it. `/agent/v1/data` deletion removes agent transcripts, memories, and
 memory-analysis progress.
 
 ### Optional semantic memory search
 
 FTS5 remains enabled and is the fallback. To also use multilingual semantic
-search, the agent sends bounded memory text to OpenRouter's embeddings endpoint
-using `qwen/qwen3-embedding-8b` (4096 dimensions). It shares the
-`OPENROUTER_API_KEY` credential with chat generation. The model and index
-revision label are configured under `[memory]`;
+search, the agent sends bounded memory text to OpenCode's embeddings endpoint
+using `qwen3-embedding-8b` (4096 dimensions). Embeddings require
+`OPENCODE_API_KEY`. The model and index revision label are configured under `[memory]`;
 the revision label is local metadata used to separate/rebuild vector indexes,
-not a revision sent to OpenRouter. No embedding model is downloaded or run
+not a revision sent to OpenCode. No embedding model is downloaded or run
 locally. Set `memory.embeddings_enabled = false` to disable semantic search.
 
 On first semantic retrieval, existing memories are embedded in bounded batches
 and their vectors are saved in SQLite. New and edited memories are embedded on
-save. If OpenRouter is unavailable or the API key is missing, memory writes and
+save. If OpenCode is unavailable or the API key is missing, memory writes and
 retrieval continue with FTS5. The hybrid result merges lexical and vector
 rankings; `minimum_similarity` can be tuned under `[memory]`. Changing the LLM
 does not invalidate embeddings or trigger reindexing. Changing the embedding
@@ -140,8 +144,12 @@ warning-only mode as meeting the memory acceptance criterion.
 
 ## Profiles and current scope
 
-- `development` uses the configured OpenRouter endpoint/model; there is no
-  automatic provider or model fallback.
+- `development` uses the configured OpenRouter endpoint/model with
+  `deepseek-v4.1-flash-free` at OpenCode's OpenAI-compatible inference endpoint
+  as its fallback. It runs on transient failures, or directly when
+  `OPENROUTER_API_KEY` is absent and `OPENCODE_API_KEY` is present. The provider
+  and model settings are in `config.toml`; credentials stay in environment
+  variables.
 - `production_mock` performs no network calls and does not provide real
   generation. Its versioned fixtures are used by local contract tests only.
 - The service can propose indicator and strategy changes, interpret playback

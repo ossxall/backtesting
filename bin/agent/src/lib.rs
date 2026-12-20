@@ -1,10 +1,11 @@
 mod api;
+mod chat_provider;
 mod config;
 mod embeddings;
 mod engine_validation;
 mod knowledge;
-mod openrouter_pacing;
 mod provider;
+mod provider_pacing;
 mod resources;
 mod store;
 mod subagents;
@@ -48,12 +49,15 @@ pub async fn run() -> Result<()> {
         .with_context(|| format!("could not open {}", memory_db_path.display()))?;
     let embedding_client =
         if config.active_profile == "development" && config.memory.embeddings_enabled {
-            match env::var(&config.profiles.development.openrouter.api_key_env) {
+            match env::var(&config.memory.embedding_api_key_env) {
                 Ok(api_key) if !api_key.trim().is_empty() => {
                     embeddings::EmbeddingClient::new(&config.memory, Some(api_key))?
                 }
                 _ => {
-                    eprintln!("OPENROUTER_API_KEY is unset; semantic memory search is disabled");
+                    eprintln!(
+                        "{} is unset; semantic memory search is disabled",
+                        config.memory.embedding_api_key_env
+                    );
                     None
                 }
             }

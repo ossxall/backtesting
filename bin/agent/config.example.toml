@@ -34,9 +34,10 @@ max_source_bytes_per_file = 262144
 [memory]
 embeddings_enabled = true
 auto_learn_from_sessions = false
-embedding_endpoint = "https://openrouter.ai/api/v1/embeddings"
-embedding_model_id = "qwen/qwen3-embedding-8b"
-embedding_model_revision = "openrouter-current"
+embedding_endpoint = "https://opencode.ai/inference/openai/v1/embeddings"
+embedding_model_id = "qwen3-embedding-8b"
+embedding_model_revision = "opencode-current"
+embedding_api_key_env = "OPENCODE_API_KEY"
 embedding_dimensions = 4096
 embedding_timeout_seconds = 30
 minimum_similarity = 0.35
@@ -63,6 +64,15 @@ max_context_tokens = 16000
 max_output_tokens = 4096
 http_referer = "http://localhost"
 x_title = "Backtesting agent test"
+
+[profiles.development.fallback]
+provider = "opencode"
+endpoint = "https://opencode.ai/inference/openai/v1/chat/completions"
+model = "deepseek-v4.1-flash-free"
+api_key_env = "OPENCODE_API_KEY"
+timeout_seconds = 120
+max_context_tokens = 16000
+max_output_tokens = 4096
 
 [profiles.production_mock]
 provider = "company_api_mock"

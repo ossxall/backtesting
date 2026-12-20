@@ -1,7 +1,7 @@
 use tokio::task::JoinSet;
 
 use crate::{
-    config::OpenRouterConfig,
+    config::ChatProvider,
     provider::{self, GeneratedResponse, ProviderError, SourceKind},
     workflow::ConversationMessage,
 };
@@ -10,8 +10,7 @@ use crate::{
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_generate(
     tasks: &mut JoinSet<std::result::Result<GeneratedResponse, ProviderError>>,
-    config: OpenRouterConfig,
-    api_key: String,
+    providers: Vec<ChatProvider>,
     request_id: String,
     source_kind: SourceKind,
     locale: String,
@@ -34,8 +33,7 @@ pub(crate) fn spawn_generate(
 ) {
     tasks.spawn(async move {
         provider::generate_source(
-            &config,
-            &api_key,
+            &providers,
             &request_id,
             source_kind,
             &locale,

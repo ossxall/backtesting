@@ -3,12 +3,12 @@ use openrouter_rs::{
     types::{ResponseFormat, Role, completion::CompletionsResponse},
 };
 use serde::{Deserialize, Serialize};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio::task::JoinSet;
 
 use crate::{
-    config::{Config, OpenRouterConfig},
-    openrouter_pacing::{defer_after_rate_limit, wait_for_openrouter_slot},
+    chat_provider::complete_with_fallback,
+    config::{ChatProvider, Config},
     provider::ProviderError,
     tools::{
         backtest_status,
@@ -70,17 +70,13 @@ pub(crate) fn spawn_analysis(
                     return IntentAnalysis::Clarification;
                 }
 
-                let provider_config = &config.profiles.development.openrouter;
-                let Ok(api_key) = std::env::var(&provider_config.api_key_env) else {
+                let providers = config.profiles.development.chat_providers();
+                let Some(provider_config) = providers.first() else {
                     return IntentAnalysis::Clarification;
                 };
-                if api_key.trim().is_empty() {
-                    return IntentAnalysis::Clarification;
-                }
 
                 match interpret_playback_intent(
-                    provider_config,
-                    &api_key,
+                    &providers,
                     &locale,
                     &user_message,
                     &conversation_history,
@@ -117,14 +113,20 @@ fn analyze_locally(user_message: &str) -> LocalAnalysis {
 /// market data, or tool access. The workflow validates the result before it can
 /// execute a playback action.
 async fn interpret_playback_intent(
-    config: &OpenRouterConfig,
-    api_key: &str,
+    providers: &[ChatProvider],
     locale: &str,
     user_message: &str,
     conversation_history: &[ConversationMessage],
     max_response_bytes: usize,
     max_context_tokens: u32,
 ) -> std::result::Result<Option<PlaybackAction>, ProviderError> {
+    let Some(config) = providers.first() else {
+        return Err(provider_error(
+            "provider_not_configured",
+            "No chat provider credential is configured",
+            false,
+        ));
+    };
     let system = format!(
         "You classify requests for a backtesting playback controller. The user's locale is {locale}. \
          Earlier user and assistant messages are context only. Classify only the current request, \
@@ -164,18 +166,6 @@ async fn interpret_playback_intent(
         ));
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(config.timeout_seconds))
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| {
-            provider_error(
-                "provider_config",
-                "Provider configuration is invalid",
-                false,
-            )
-        })?;
     let mut messages = vec![Message::new(Role::System, system)];
     messages.extend(conversation_history.iter().map(|message| {
         let role = match message.role {
@@ -196,98 +186,37 @@ async fn interpret_playback_intent(
         .map_err(|_| {
             provider_error(
                 "provider_request_invalid",
-                "Could not build the OpenRouter completion request",
+                "Could not build the chat completion request",
                 false,
             )
         })?;
-    wait_for_openrouter_slot().await;
-    let response = client
-        .post(&config.endpoint)
-        .bearer_auth(api_key)
-        .header("HTTP-Referer", &config.http_referer)
-        .header("X-Title", &config.x_title)
-        .json(&request)
-        .send()
-        .await
-        .map_err(|error| {
-            let (category, message, retryable) = if error.is_timeout() {
-                ("request_timeout", "Provider request timed out", true)
-            } else if error.is_connect() {
-                ("connection_failed", "Provider is unavailable", true)
-            } else {
-                ("request_failed", "Provider request failed", false)
-            };
-            log_openrouter_failure("intent_classification", category, None);
-            provider_error(
-                match category {
-                    "request_timeout" => "provider_timeout",
-                    "connection_failed" => "provider_unavailable",
-                    _ => "provider_request_failed",
-                },
-                message,
-                retryable,
-            )
-        })?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        if status.as_u16() == 429 {
-            let retry_after = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
-            defer_after_rate_limit(retry_after.as_deref()).await;
-        }
-        let retryable = status.is_server_error() || status.as_u16() == 429;
-        log_openrouter_failure(
-            "intent_classification",
-            if retryable {
-                "http_transient"
-            } else {
-                "http_rejected"
-            },
-            Some(status.as_u16()),
-        );
-        return Err(provider_error(
-            if retryable {
-                "provider_transient"
-            } else {
-                "provider_rejected"
-            },
-            &format!("Provider returned HTTP {}", status.as_u16()),
-            retryable,
-        ));
-    }
-
-    let mut response = response;
-    let mut bytes = Vec::new();
-    loop {
-        let chunk = response.chunk().await.map_err(|_| {
-            provider_error(
-                "provider_response_invalid",
-                "Provider response could not be read",
-                true,
-            )
-        })?;
-        let Some(chunk) = chunk else { break };
-        if bytes.len().saturating_add(chunk.len()) > max_response_bytes {
-            return Err(provider_error(
-                "provider_response_too_large",
-                "Provider response exceeded the configured size limit",
-                false,
-            ));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-
-    let completion: CompletionsResponse = serde_json::from_slice(&bytes).map_err(|_| {
+    let request = serde_json::to_value(&request).map_err(|_| {
         provider_error(
-            "provider_response_invalid",
-            "Provider response did not match the completion contract",
+            "provider_request_invalid",
+            "Could not serialize the playback intent request",
             false,
         )
     })?;
+    let response = complete_with_fallback(
+        providers,
+        &request,
+        max_response_bytes,
+        "intent_classification",
+    )
+    .await
+    .map_err(|error| {
+        log_openrouter_failure("intent_classification", error.code, None);
+        provider_error(error.code, &error.message, error.retryable)
+    })?;
+
+    let completion: CompletionsResponse =
+        serde_json::from_slice(&response.bytes).map_err(|_| {
+            provider_error(
+                "provider_response_invalid",
+                "Provider response did not match the completion contract",
+                false,
+            )
+        })?;
     let content = completion
         .choices
         .first()

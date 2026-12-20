@@ -27,9 +27,11 @@ pub(crate) fn log_openrouter_failure(
 ) {
     match http_status {
         Some(status) => eprintln!(
-            "OpenRouter request failed: operation={operation} category={category} http_status={status}"
+            "Remote provider request failed: operation={operation} category={category} http_status={status}"
         ),
-        None => eprintln!("OpenRouter request failed: operation={operation} category={category}"),
+        None => {
+            eprintln!("Remote provider request failed: operation={operation} category={category}")
+        }
     }
 }
 

@@ -71,9 +71,15 @@ pub struct MemoryConfig {
     pub embedding_endpoint: String,
     pub embedding_model_id: String,
     pub embedding_model_revision: String,
+    #[serde(default = "default_embedding_api_key_env")]
+    pub embedding_api_key_env: String,
     pub embedding_dimensions: usize,
     pub embedding_timeout_seconds: u64,
     pub minimum_similarity: f32,
+}
+
+fn default_embedding_api_key_env() -> String {
+    "OPENCODE_API_KEY".to_owned()
 }
 
 impl Default for MemoryConfig {
@@ -81,9 +87,10 @@ impl Default for MemoryConfig {
         Self {
             embeddings_enabled: false,
             auto_learn_from_sessions: false,
-            embedding_endpoint: "https://openrouter.ai/api/v1/embeddings".to_owned(),
-            embedding_model_id: "qwen/qwen3-embedding-8b".to_owned(),
-            embedding_model_revision: "openrouter-current".to_owned(),
+            embedding_endpoint: "https://opencode.ai/inference/openai/v1/embeddings".to_owned(),
+            embedding_model_id: "qwen3-embedding-8b".to_owned(),
+            embedding_model_revision: "opencode-current".to_owned(),
+            embedding_api_key_env: default_embedding_api_key_env(),
             embedding_dimensions: 4096,
             embedding_timeout_seconds: 30,
             minimum_similarity: 0.35,
@@ -119,6 +126,8 @@ pub struct DevelopmentProfile {
     pub remote_generation_enabled: bool,
     pub use_synthetic_or_non_sensitive_data: bool,
     pub openrouter: OpenRouterConfig,
+    #[serde(default)]
+    pub fallback: Option<FallbackProviderConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -132,6 +141,96 @@ pub struct OpenRouterConfig {
     pub max_output_tokens: u32,
     pub http_referer: String,
     pub x_title: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FallbackProviderConfig {
+    pub provider: String,
+    pub endpoint: String,
+    pub model: String,
+    pub api_key_env: String,
+    pub timeout_seconds: u64,
+    pub max_context_tokens: u32,
+    pub max_output_tokens: u32,
+}
+
+#[derive(Clone)]
+pub struct ChatProvider {
+    pub provider_id: &'static str,
+    pub endpoint: String,
+    pub model: String,
+    pub api_key: String,
+    pub timeout_seconds: u64,
+    pub max_context_tokens: u32,
+    pub max_output_tokens: u32,
+    pub http_referer: Option<String>,
+    pub x_title: Option<String>,
+}
+
+impl DevelopmentProfile {
+    /// Return configured chat providers with credentials, preserving primary/fallback order.
+    /// API keys are deliberately excluded from `Debug` output and never loaded from TOML.
+    pub fn chat_providers(&self) -> Vec<ChatProvider> {
+        let mut providers = Vec::with_capacity(2);
+        if let Ok(api_key) = std::env::var(&self.openrouter.api_key_env)
+            && !api_key.trim().is_empty()
+        {
+            providers.push(ChatProvider {
+                provider_id: "openrouter",
+                endpoint: self.openrouter.endpoint.clone(),
+                model: self.openrouter.model.clone(),
+                api_key,
+                timeout_seconds: self.openrouter.timeout_seconds,
+                max_context_tokens: self.openrouter.max_context_tokens,
+                max_output_tokens: self.openrouter.max_output_tokens,
+                http_referer: Some(self.openrouter.http_referer.clone()),
+                x_title: Some(self.openrouter.x_title.clone()),
+            });
+        }
+
+        if let Some(fallback) = &self.fallback
+            && let Ok(api_key) = std::env::var(&fallback.api_key_env)
+            && !api_key.trim().is_empty()
+        {
+            providers.push(ChatProvider {
+                provider_id: "opencode",
+                endpoint: fallback.endpoint.clone(),
+                model: fallback.model.clone(),
+                api_key,
+                timeout_seconds: fallback.timeout_seconds,
+                max_context_tokens: fallback.max_context_tokens,
+                max_output_tokens: fallback.max_output_tokens,
+                http_referer: None,
+                x_title: None,
+            });
+        }
+        if !providers.is_empty() {
+            let max_context_tokens = providers
+                .iter()
+                .map(|provider| provider.max_context_tokens)
+                .min()
+                .unwrap_or_default();
+            let max_output_tokens = providers
+                .iter()
+                .map(|provider| provider.max_output_tokens)
+                .min()
+                .unwrap_or_default();
+            for provider in &mut providers {
+                provider.max_context_tokens = max_context_tokens;
+                provider.max_output_tokens = max_output_tokens;
+            }
+        }
+        providers
+    }
+
+    pub fn configured_chat_providers(&self) -> Vec<(&'static str, &str)> {
+        let mut providers = vec![("openrouter", self.openrouter.model.as_str())];
+        if let Some(fallback) = &self.fallback {
+            providers.push(("opencode", fallback.model.as_str()));
+        }
+        providers
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -183,6 +282,7 @@ impl Config {
                 .parse()
                 .context("OPENROUTER_TIMEOUT must be an integer number of seconds")?;
         }
+        migrate_legacy_embedding_config(&mut config.memory);
         config.validate()?;
         Ok(config)
     }
@@ -253,8 +353,11 @@ impl Config {
             30,
             "knowledge.timeout_seconds",
         )?;
-        if self.memory.embedding_endpoint != "https://openrouter.ai/api/v1/embeddings" {
-            bail!("memory.embedding_endpoint must use the OpenRouter embeddings API");
+        if self.memory.embedding_endpoint != "https://opencode.ai/inference/openai/v1/embeddings" {
+            bail!("memory.embedding_endpoint must use the OpenCode embeddings API");
+        }
+        if self.memory.embedding_api_key_env != "OPENCODE_API_KEY" {
+            bail!("memory embedding credentials must come from OPENCODE_API_KEY");
         }
         if self.memory.embedding_model_id.trim().is_empty()
             || self.memory.embedding_model_id.len() > 256
@@ -328,6 +431,34 @@ impl Config {
             180,
             "provider_timeout_seconds",
         )?;
+        if let Some(fallback) = &self.profiles.development.fallback {
+            in_range(
+                fallback.max_context_tokens,
+                1024,
+                32_000,
+                "fallback.max_context_tokens",
+            )?;
+            in_range(
+                fallback.max_output_tokens,
+                256,
+                8192,
+                "fallback.max_output_tokens",
+            )?;
+            in_range(
+                fallback.timeout_seconds,
+                10,
+                180,
+                "fallback.timeout_seconds",
+            )?;
+            if fallback.provider != "opencode"
+                || fallback.endpoint != "https://opencode.ai/inference/openai/v1/chat/completions"
+                || fallback.api_key_env != "OPENCODE_API_KEY"
+                || fallback.model.trim().is_empty()
+                || fallback.model.len() > 256
+            {
+                bail!("fallback provider does not match the OpenCode inference contract");
+            }
+        }
         in_range(
             self.master.timeout_seconds,
             1,
@@ -410,6 +541,18 @@ impl Config {
     }
 }
 
+fn migrate_legacy_embedding_config(memory: &mut MemoryConfig) {
+    if memory.embedding_endpoint == "https://openrouter.ai/api/v1/embeddings"
+        && memory.embedding_model_id == "qwen/qwen3-embedding-8b"
+    {
+        memory.embedding_endpoint = "https://opencode.ai/inference/openai/v1/embeddings".to_owned();
+        memory.embedding_model_id = "qwen3-embedding-8b".to_owned();
+        if memory.embedding_model_revision == "openrouter-current" {
+            memory.embedding_model_revision = "opencode-current".to_owned();
+        }
+    }
+}
+
 fn in_range<T>(value: T, min: T, max: T, name: &str) -> Result<()>
 where
     T: PartialOrd + std::fmt::Display,
@@ -445,6 +588,46 @@ mod tests {
         let config = config.unwrap();
         assert_eq!(config.agent.proposal_ttl_seconds, 86_400);
         assert_eq!(config.agent.approval_ttl_seconds, 600);
+        let fallback = config.profiles.development.fallback.unwrap();
+        assert_eq!(fallback.provider, "opencode");
+        assert_eq!(fallback.model, "deepseek-v4.1-flash-free");
+        assert_eq!(config.memory.embedding_model_id, "qwen3-embedding-8b");
+        assert_eq!(config.memory.embedding_api_key_env, "OPENCODE_API_KEY");
+    }
+
+    #[test]
+    fn legacy_openrouter_embedding_defaults_migrate_to_opencode() {
+        let mut memory = MemoryConfig::default();
+        memory.embedding_endpoint = "https://openrouter.ai/api/v1/embeddings".to_owned();
+        memory.embedding_model_id = "qwen/qwen3-embedding-8b".to_owned();
+        memory.embedding_model_revision = "openrouter-current".to_owned();
+
+        migrate_legacy_embedding_config(&mut memory);
+
+        assert_eq!(
+            memory.embedding_endpoint,
+            "https://opencode.ai/inference/openai/v1/embeddings"
+        );
+        assert_eq!(memory.embedding_model_id, "qwen3-embedding-8b");
+        assert_eq!(memory.embedding_model_revision, "opencode-current");
+    }
+
+    #[test]
+    fn legacy_config_without_chat_fallback_remains_valid() {
+        let contents = include_str!("../config.example.toml");
+        let before_fallback = contents
+            .split("[profiles.development.fallback]\n")
+            .next()
+            .unwrap();
+        let after_fallback = contents
+            .split("\n[profiles.production_mock]")
+            .nth(1)
+            .unwrap();
+        let legacy_contents =
+            format!("{before_fallback}[profiles.production_mock]{after_fallback}");
+        let config: Config = toml::from_str(&legacy_contents).unwrap();
+        assert!(config.validate().is_ok());
+        assert!(config.profiles.development.fallback.is_none());
     }
 
     #[test]

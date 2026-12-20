@@ -4,12 +4,11 @@ use openrouter_rs::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
 use uuid::Uuid;
 
 use crate::{
-    config::OpenRouterConfig,
-    openrouter_pacing::{defer_after_rate_limit, wait_for_openrouter_slot},
+    chat_provider::complete_with_fallback,
+    config::ChatProvider,
     utils::{log_openrouter_failure, sha256_hex},
     workflow::{ConversationMessage, ConversationRole},
 };
@@ -148,10 +147,15 @@ impl std::fmt::Display for ProviderError {
 
 impl std::error::Error for ProviderError {}
 
+struct ProviderCompletion {
+    content: String,
+    provider_id: &'static str,
+    model_id: String,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn generate_source(
-    config: &OpenRouterConfig,
-    api_key: &str,
+    providers: &[ChatProvider],
     request_id: &str,
     source_kind: SourceKind,
     locale: &str,
@@ -172,18 +176,13 @@ pub async fn generate_source(
     max_response_bytes: usize,
     max_context_tokens: u32,
 ) -> std::result::Result<GeneratedResponse, ProviderError> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(config.timeout_seconds))
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| {
-            provider_error(
-                "provider_config",
-                "Provider configuration is invalid",
-                false,
-            )
-        })?;
+    let Some(primary_provider) = providers.first() else {
+        return Err(provider_error(
+            "provider_not_configured",
+            "No chat provider credential is configured",
+            false,
+        ));
+    };
     let knowledge_block = knowledge
         .iter()
         .enumerate()
@@ -316,7 +315,7 @@ pub async fn generate_source(
         .saturating_add(prompt.len())
         .saturating_add(history_bytes)
         .div_ceil(3);
-    let completion_token_budget = config.max_output_tokens.saturating_mul(2);
+    let completion_token_budget = primary_provider.max_output_tokens.saturating_mul(2);
     if estimated_input_tokens.saturating_add(completion_token_budget as usize)
         > max_context_tokens as usize
     {
@@ -326,27 +325,28 @@ pub async fn generate_source(
             false,
         ));
     }
-    let initial_request = build_indicator_request(config, &system, &prompt, conversation_history)?;
+    let initial_request =
+        build_indicator_request(primary_provider, &system, &prompt, conversation_history)?;
     let response_content = request_indicator_completion(
-        &client,
-        config,
-        api_key,
+        providers,
         request_id,
         "initial",
         &initial_request,
         max_response_bytes,
     )
     .await;
-    let generated = match response_content {
+    let (generated, used_provider) = match response_content {
         Ok(response_content) => {
-            match parse_generated_source(&response_content, locale, source_kind) {
-                Ok(generated) => generated,
+            match parse_generated_source(&response_content.content, locale, source_kind) {
+                Ok(generated) => (generated, response_content),
                 Err(_) => {
-                    log_indicator_response_diagnostics(request_id, "initial", &response_content);
+                    log_indicator_response_diagnostics(
+                        request_id,
+                        "initial",
+                        &response_content.content,
+                    );
                     retry_indicator_format(
-                        &client,
-                        config,
-                        api_key,
+                        providers,
                         request_id,
                         &system,
                         &prompt,
@@ -361,9 +361,7 @@ pub async fn generate_source(
         }
         Err(error) if error.code == "provider_response_invalid" => {
             retry_indicator_format(
-                &client,
-                config,
-                api_key,
+                providers,
                 request_id,
                 &system,
                 &prompt,
@@ -403,6 +401,8 @@ pub async fn generate_source(
                 message,
                 proposal: None,
                 candidate_content: None,
+                provider_id: used_provider.provider_id,
+                model_id: used_provider.model_id,
             })
         }
         "proposal" => {
@@ -456,6 +456,8 @@ pub async fn generate_source(
                 message: format!("{}\n{}", proposal.summary, approval_prompt),
                 proposal: Some(proposal),
                 candidate_content: Some(replacement),
+                provider_id: used_provider.provider_id,
+                model_id: used_provider.model_id,
             })
         }
         _ => Err(provider_error(
@@ -499,7 +501,7 @@ fn accumulation_guidance(decision: Option<bool>) -> &'static str {
 }
 
 fn build_indicator_request(
-    config: &OpenRouterConfig,
+    config: &ChatProvider,
     system: &str,
     prompt: &str,
     conversation_history: &[ConversationMessage],
@@ -524,124 +526,47 @@ fn build_indicator_request(
         .map_err(|_| {
             provider_error(
                 "provider_request_invalid",
-                "Could not build the OpenRouter completion request",
+                "Could not build the chat completion request",
                 false,
             )
         })
 }
 
 async fn request_indicator_completion(
-    client: &reqwest::Client,
-    config: &OpenRouterConfig,
-    api_key: &str,
+    providers: &[ChatProvider],
     request_id: &str,
     attempt: &'static str,
     request: &ChatCompletionRequest,
     max_response_bytes: usize,
-) -> std::result::Result<String, ProviderError> {
-    eprintln!("OpenRouter indicator request started: request_id={request_id} attempt={attempt}");
-    wait_for_openrouter_slot().await;
-    let response = client
-        .post(&config.endpoint)
-        .bearer_auth(api_key)
-        .header("HTTP-Referer", &config.http_referer)
-        .header("X-Title", &config.x_title)
-        .json(request)
-        .send()
-        .await
-        .map_err(|error| {
-            let (category, message, retryable) = if error.is_timeout() {
-                ("request_timeout", "Provider request timed out", true)
-            } else if error.is_connect() {
-                ("connection_failed", "Provider is unavailable", true)
-            } else {
-                ("request_failed", "Provider request failed", false)
-            };
-            log_openrouter_failure("indicator_generation", category, None);
-            eprintln!(
-                "OpenRouter indicator transport failure: request_id={request_id} attempt={attempt} category={category}"
-            );
-            provider_error(
-                match category {
-                    "request_timeout" => "provider_timeout",
-                    "connection_failed" => "provider_unavailable",
-                    _ => "provider_request_failed",
-                },
-                message,
-                retryable,
-            )
-        })?;
-
+) -> std::result::Result<ProviderCompletion, ProviderError> {
+    eprintln!("chat completion started: request_id={request_id} attempt={attempt}");
+    let request = serde_json::to_value(request).map_err(|_| {
+        provider_error(
+            "provider_request_invalid",
+            "Could not serialize the chat completion request",
+            false,
+        )
+    })?;
+    let response = complete_with_fallback(
+        providers,
+        &request,
+        max_response_bytes,
+        "indicator_generation",
+    )
+    .await
+    .map_err(|error| {
+        log_openrouter_failure("indicator_generation", error.code, None);
+        provider_error(error.code, &error.message, error.retryable)
+    })?;
     eprintln!(
-        "OpenRouter indicator HTTP response: request_id={request_id} attempt={attempt} status={}",
-        response.status().as_u16()
+        "chat completion response: request_id={request_id} attempt={attempt} provider={} status={}",
+        response.provider_id, response.status
     );
-    if !response.status().is_success() {
-        let status = response.status();
-        if status.as_u16() == 429 {
-            let retry_after = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
-            defer_after_rate_limit(retry_after.as_deref()).await;
-        }
-        let retryable = status.is_server_error() || status.as_u16() == 429;
-        log_openrouter_failure(
-            "indicator_generation",
-            if retryable {
-                "http_transient"
-            } else {
-                "http_rejected"
-            },
-            Some(status.as_u16()),
-        );
-        eprintln!(
-            "OpenRouter indicator HTTP failure: request_id={request_id} attempt={attempt} retryable={retryable}"
-        );
-        return Err(provider_error(
-            if retryable {
-                "provider_transient"
-            } else {
-                "provider_rejected"
-            },
-            &format!("Provider returned HTTP {}", status.as_u16()),
-            retryable,
-        ));
-    }
-
-    let mut response = response;
-    let mut bytes = Vec::new();
-    loop {
-        let chunk = response.chunk().await.map_err(|_| {
-            log_openrouter_failure("indicator_generation", "response_read_failed", None);
-            eprintln!(
-                "OpenRouter indicator response read failed: request_id={request_id} attempt={attempt}"
-            );
-            provider_error(
-                "provider_response_invalid",
-                "Provider response could not be read",
-                true,
-            )
-        })?;
-        let Some(chunk) = chunk else { break };
-        if bytes.len().saturating_add(chunk.len()) > max_response_bytes {
-            log_openrouter_failure("indicator_generation", "response_too_large", None);
-            eprintln!(
-                "OpenRouter indicator response exceeded limit: request_id={request_id} attempt={attempt} limit_bytes={max_response_bytes}"
-            );
-            return Err(provider_error(
-                "provider_response_too_large",
-                "Provider response exceeded the configured size limit",
-                false,
-            ));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = response.bytes;
     let envelope: Value = serde_json::from_slice(&bytes).map_err(|_| {
         log_openrouter_failure("indicator_generation", "invalid_response_envelope", None);
         eprintln!(
-            "OpenRouter response envelope was invalid JSON: request_id={request_id} attempt={attempt} response_bytes={}",
+            "chat response envelope was invalid JSON: request_id={request_id} attempt={attempt} response_bytes={}",
             bytes.len()
         );
         provider_error(
@@ -653,7 +578,7 @@ async fn request_indicator_completion(
     let completion: CompletionsResponse = serde_json::from_value(envelope.clone()).map_err(|_| {
         log_openrouter_failure("indicator_generation", "invalid_response_schema", None);
         eprintln!(
-            "OpenRouter response did not match the typed completion schema: request_id={request_id} attempt={attempt} response_bytes={}",
+            "chat response did not match the typed completion schema: request_id={request_id} attempt={attempt} response_bytes={}",
             bytes.len()
         );
         provider_error(
@@ -663,11 +588,11 @@ async fn request_indicator_completion(
         )
     })?;
     log_openrouter_content_details(request_id, attempt, &envelope, bytes.len());
-    extract_openrouter_content(&completion).ok_or_else(|| {
+    let content = extract_openrouter_content(&completion).ok_or_else(|| {
         let category = openrouter_content_failure_category(&envelope);
         log_openrouter_failure("indicator_generation", category, None);
         eprintln!(
-            "OpenRouter response had no usable text content: request_id={request_id} attempt={attempt} category={category} response_bytes={}",
+            "chat response had no usable text content: request_id={request_id} attempt={attempt} category={category} response_bytes={}",
             bytes.len()
         );
         provider_error(
@@ -675,14 +600,17 @@ async fn request_indicator_completion(
             "Provider response did not contain a text message",
             false,
         )
+    })?;
+    Ok(ProviderCompletion {
+        content,
+        provider_id: response.provider_id,
+        model_id: response.model_id,
     })
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn retry_indicator_format(
-    client: &reqwest::Client,
-    config: &OpenRouterConfig,
-    api_key: &str,
+    providers: &[ChatProvider],
     request_id: &str,
     system: &str,
     prompt: &str,
@@ -690,9 +618,9 @@ async fn retry_indicator_format(
     locale: &str,
     source_kind: SourceKind,
     max_response_bytes: usize,
-) -> std::result::Result<GeneratedIndicator, ProviderError> {
+) -> std::result::Result<(GeneratedIndicator, ProviderCompletion), ProviderError> {
     log_openrouter_failure("indicator_generation", "invalid_response_retrying", None);
-    eprintln!("OpenRouter indicator format retry started: request_id={request_id}");
+    eprintln!("chat provider format retry started: request_id={request_id}");
     let correction_prompt = format!(
         "{prompt}\n\n\
          FORMAT CORRECTION: Your previous response payload could not be read as a valid \
@@ -702,25 +630,38 @@ async fn retry_indicator_format(
           kind=\"clarification\" plus a string message.",
         source_kind.path()
     );
-    let corrected_request =
-        build_indicator_request(config, system, &correction_prompt, conversation_history)?;
+    let Some(primary_provider) = providers.first() else {
+        return Err(provider_error(
+            "provider_not_configured",
+            "No chat provider credential is configured",
+            false,
+        ));
+    };
+    let corrected_request = build_indicator_request(
+        primary_provider,
+        system,
+        &correction_prompt,
+        conversation_history,
+    )?;
     let corrected_content = request_indicator_completion(
-        client,
-        config,
-        api_key,
+        providers,
         request_id,
         "format_retry",
         &corrected_request,
         max_response_bytes,
     )
     .await?;
-    match parse_generated_source(&corrected_content, locale, source_kind) {
+    match parse_generated_source(&corrected_content.content, locale, source_kind) {
         Ok(generated) => {
-            eprintln!("OpenRouter indicator format retry succeeded: request_id={request_id}");
-            Ok(generated)
+            eprintln!("chat provider format retry succeeded: request_id={request_id}");
+            Ok((generated, corrected_content))
         }
         Err(error) => {
-            log_indicator_response_diagnostics(request_id, "format_retry", &corrected_content);
+            log_indicator_response_diagnostics(
+                request_id,
+                "format_retry",
+                &corrected_content.content,
+            );
             log_openrouter_failure("indicator_generation", "invalid_response_format", None);
             Err(error)
         }
@@ -763,7 +704,7 @@ fn log_indicator_response_diagnostics(request_id: &str, attempt: &str, content: 
         .unwrap_or("missing");
     let json_object_candidates = content.match_indices('{').count().min(999);
     eprintln!(
-        "OpenRouter indicator output parse diagnostics: request_id={request_id} attempt={attempt} response_bytes={} root_type={root_type} kind={kind} json_object_candidates={json_object_candidates} json_fence={} typescript_fence={} has_create_indicators={}",
+        "chat provider output parse diagnostics: request_id={request_id} attempt={attempt} response_bytes={} root_type={root_type} kind={kind} json_object_candidates={json_object_candidates} json_fence={} typescript_fence={} has_create_indicators={}",
         content.len(),
         content.contains("```json"),
         extract_typescript_code_fence(content).is_some(),
@@ -863,7 +804,7 @@ fn log_openrouter_content_details(
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     eprintln!(
-        "OpenRouter content diagnostics: request_id={request_id} attempt={attempt} response_bytes={response_bytes} finish_reason={finish_reason} completion_tokens={completion_tokens} reasoning_tokens={reasoning_tokens} reasoning_present={} reasoning_bytes={} tool_call_count={tool_call_count}",
+        "chat provider content diagnostics: request_id={request_id} attempt={attempt} response_bytes={response_bytes} finish_reason={finish_reason} completion_tokens={completion_tokens} reasoning_tokens={reasoning_tokens} reasoning_present={} reasoning_bytes={} tool_call_count={tool_call_count}",
         reasoning_present, reasoning_bytes,
     );
 }
@@ -1015,6 +956,8 @@ pub struct GeneratedResponse {
     pub message: String,
     pub proposal: Option<Proposal>,
     pub candidate_content: Option<String>,
+    pub provider_id: &'static str,
+    pub model_id: String,
 }
 
 fn build_proposal(
@@ -1346,15 +1289,16 @@ mod tests {
 
     #[test]
     fn sdk_request_keeps_reasoning_enabled_with_a_separate_answer_budget() {
-        let config = OpenRouterConfig {
+        let config = ChatProvider {
+            provider_id: "openrouter",
             endpoint: "https://openrouter.ai/api/v1/chat/completions".to_owned(),
             model: "test/model".to_owned(),
-            api_key_env: "OPENROUTER_API_KEY".to_owned(),
+            api_key: "test-key".to_owned(),
             timeout_seconds: 120,
             max_context_tokens: 16_000,
             max_output_tokens: 4096,
-            http_referer: "http://localhost".to_owned(),
-            x_title: "Backtesting agent test".to_owned(),
+            http_referer: Some("http://localhost".to_owned()),
+            x_title: Some("Backtesting agent test".to_owned()),
         };
         let history = vec![
             ConversationMessage {

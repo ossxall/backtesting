@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashMap, sync::LazyLock, time::Duration};
 
 use chrono::{DateTime, Utc};
 use tokio::{
@@ -24,13 +24,17 @@ impl RequestSchedule {
     }
 }
 
-static REQUEST_SCHEDULE: Mutex<RequestSchedule> = Mutex::const_new(RequestSchedule::new());
+static REQUEST_SCHEDULES: LazyLock<Mutex<HashMap<String, RequestSchedule>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Pace all OpenRouter clients in this process, including background subagents.
-pub(crate) async fn wait_for_openrouter_slot() {
+/// Pace requests independently for each remote provider in this process.
+pub(crate) async fn wait_for_provider_slot(provider: &str) {
     loop {
         let slot = {
-            let mut schedule = REQUEST_SCHEDULE.lock().await;
+            let mut schedules = REQUEST_SCHEDULES.lock().await;
+            let schedule = schedules
+                .entry(provider.to_owned())
+                .or_insert_with(RequestSchedule::new);
             let now = Instant::now();
             let slot = schedule
                 .next_request_at
@@ -42,7 +46,10 @@ pub(crate) async fn wait_for_openrouter_slot() {
         };
 
         sleep_until(slot).await;
-        let schedule = REQUEST_SCHEDULE.lock().await;
+        let schedules = REQUEST_SCHEDULES.lock().await;
+        let Some(schedule) = schedules.get(provider) else {
+            continue;
+        };
         if schedule
             .cooldown_until
             .is_some_and(|cooldown_until| cooldown_until > slot)
@@ -53,11 +60,14 @@ pub(crate) async fn wait_for_openrouter_slot() {
     }
 }
 
-/// Push the shared schedule back after a 429, honoring the provider's hint.
-pub(crate) async fn defer_after_rate_limit(retry_after: Option<&str>) {
+/// Push a provider's schedule back after a 429, honoring its hint.
+pub(crate) async fn defer_provider_after_rate_limit(provider: &str, retry_after: Option<&str>) {
     let delay = retry_after_delay(retry_after);
     let retry_at = Instant::now() + delay;
-    let mut schedule = REQUEST_SCHEDULE.lock().await;
+    let mut schedules = REQUEST_SCHEDULES.lock().await;
+    let schedule = schedules
+        .entry(provider.to_owned())
+        .or_insert_with(RequestSchedule::new);
     schedule.cooldown_until = Some(
         schedule
             .cooldown_until

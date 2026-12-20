@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::{
     config::MemoryConfig,
-    openrouter_pacing::{defer_after_rate_limit, wait_for_openrouter_slot},
+    provider_pacing::{defer_provider_after_rate_limit, wait_for_provider_slot},
 };
 
 const MAX_BATCH_SIZE: usize = 64;
@@ -44,10 +44,11 @@ impl EmbeddingClient {
             return Ok(None);
         }
         let client = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(config.embedding_timeout_seconds))
             .build()
-            .context("could not initialize the OpenRouter embedding client")?;
+            .context("could not initialize the OpenCode embedding client")?;
         Ok(Some(Self {
             config: config.clone(),
             api_key,
@@ -80,9 +81,9 @@ impl EmbeddingClient {
             .api_key
             .as_deref()
             .filter(|key| !key.trim().is_empty())
-            .context("OPENROUTER_API_KEY is required for semantic memory search")?;
+            .context("OPENCODE_API_KEY is required for semantic memory search")?;
 
-        wait_for_openrouter_slot().await;
+        wait_for_provider_slot("opencode").await;
         let mut response = self
             .client
             .post(&self.config.embedding_endpoint)
@@ -94,7 +95,7 @@ impl EmbeddingClient {
             })
             .send()
             .await
-            .context("OpenRouter embedding API is unavailable")?;
+            .context("OpenCode embedding API is unavailable")?;
         let status = response.status();
         if !status.is_success() {
             if status.as_u16() == 429 {
@@ -103,25 +104,25 @@ impl EmbeddingClient {
                     .get(reqwest::header::RETRY_AFTER)
                     .and_then(|value| value.to_str().ok())
                     .map(str::to_owned);
-                defer_after_rate_limit(retry_after.as_deref()).await;
+                defer_provider_after_rate_limit("opencode", retry_after.as_deref()).await;
             }
-            bail!("OpenRouter embedding API returned HTTP {status}");
+            bail!("OpenCode embedding API returned HTTP {status}");
         }
         let mut response_body = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
-            .context("could not read OpenRouter embedding response")?
+            .context("could not read OpenCode embedding response")?
         {
             if response_body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-                bail!("OpenRouter embedding response exceeds its size limit");
+                bail!("OpenCode embedding response exceeds its size limit");
             }
             response_body.extend_from_slice(&chunk);
         }
         let mut response: EmbeddingResponse = serde_json::from_slice(&response_body)
-            .context("OpenRouter embedding API returned an invalid response")?;
+            .context("OpenCode embedding API returned an invalid response")?;
         if response.data.len() != inputs.len() || response.model != self.config.embedding_model_id {
-            bail!("OpenRouter embedding response does not match the request");
+            bail!("OpenCode embedding response does not match the request");
         }
         response.data.sort_by_key(|item| item.index);
         if response
@@ -130,7 +131,7 @@ impl EmbeddingClient {
             .enumerate()
             .any(|(index, item)| item.index != index)
         {
-            bail!("OpenRouter embedding response contained invalid vector indexes");
+            bail!("OpenCode embedding response contained invalid vector indexes");
         }
 
         response
@@ -140,7 +141,7 @@ impl EmbeddingClient {
                 if item.embedding.len() != self.config.embedding_dimensions
                     || item.embedding.iter().any(|value| !value.is_finite())
                 {
-                    bail!("OpenRouter embedding response contained an invalid vector");
+                    bail!("OpenCode embedding response contained an invalid vector");
                 }
                 let norm = item
                     .embedding
@@ -149,7 +150,7 @@ impl EmbeddingClient {
                     .sum::<f64>()
                     .sqrt();
                 if !norm.is_finite() || norm <= f64::EPSILON {
-                    bail!("OpenRouter embedding response contained a zero vector");
+                    bail!("OpenCode embedding response contained a zero vector");
                 }
                 let values = item
                     .embedding
@@ -176,7 +177,7 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn uses_openrouter_auth_and_normalizes_vectors() {
+    async fn uses_opencode_auth_and_normalizes_vectors() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
@@ -207,12 +208,12 @@ mod tests {
             reader.read_exact(&mut body).unwrap();
             let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert!(authorized);
-            assert_eq!(request["model"], "qwen/qwen3-embedding-8b");
+            assert_eq!(request["model"], "qwen3-embedding-8b");
             assert_eq!(request["input"][0], "a query");
             assert_eq!(request["encoding_format"], "float");
 
             let response = serde_json::json!({
-                "model": "qwen/qwen3-embedding-8b",
+                "model": "qwen3-embedding-8b",
                 "data": [{
                     "index": 0,
                     "embedding": [3.0, 4.0]
@@ -232,8 +233,9 @@ mod tests {
             embeddings_enabled: true,
             auto_learn_from_sessions: false,
             embedding_endpoint: format!("http://{address}/v1/embeddings"),
-            embedding_model_id: "qwen/qwen3-embedding-8b".to_owned(),
-            embedding_model_revision: "openrouter-current".to_owned(),
+            embedding_model_id: "qwen3-embedding-8b".to_owned(),
+            embedding_model_revision: "opencode-current".to_owned(),
+            embedding_api_key_env: "OPENCODE_API_KEY".to_owned(),
             embedding_dimensions: 2,
             embedding_timeout_seconds: 5,
             minimum_similarity: 0.35,

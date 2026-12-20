@@ -431,6 +431,29 @@ impl Store {
         Ok(())
     }
 
+    pub fn update_operation_provider(
+        &self,
+        operation_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        provider_contract: &str,
+    ) -> Result<()> {
+        let connection = self.lock()?;
+        connection.execute(
+            "UPDATE operations SET provider_id=?2, model_id=?3,
+             provider_contract_version=?4, updated_at=?5
+             WHERE operation_id=?1 AND status IN ('queued','running')",
+            params![
+                operation_id,
+                provider_id,
+                model_id,
+                provider_contract,
+                unix_now()
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn expire_operation(&self, session_id: &str, operation_id: &str) -> Result<()> {
         let mut connection = self.lock()?;
         let transaction = connection.transaction()?;

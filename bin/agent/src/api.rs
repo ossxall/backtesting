@@ -265,15 +265,31 @@ async fn create_operation(
     let operation_id = Uuid::new_v4().to_string();
     let provider_profile = state.config.active_profile.as_str();
     let (provider_id, model_id, provider_contract) = if provider_profile == "development" {
-        (
-            "openrouter",
-            state.config.profiles.development.openrouter.model.as_str(),
-            "openrouter.chat-completions.v1",
-        )
+        let configured = state
+            .config
+            .profiles
+            .development
+            .configured_chat_providers();
+        let provider_id = configured
+            .iter()
+            .map(|(provider, _)| *provider)
+            .collect::<Vec<_>>()
+            .join("->");
+        let model_id = configured
+            .iter()
+            .map(|(_, model)| *model)
+            .collect::<Vec<_>>()
+            .join("->");
+        let contract = if configured.len() > 1 {
+            "openai-compatible.chat-completions.fallback.v1"
+        } else {
+            "openrouter.chat-completions.v1"
+        };
+        (provider_id, model_id, contract)
     } else {
         (
-            "company-api-mock",
-            "company-api-mock/fixtures-v1",
+            "company-api-mock".to_owned(),
+            "company-api-mock/fixtures-v1".to_owned(),
             "company-provider.v1",
         )
     };
@@ -285,8 +301,8 @@ async fn create_operation(
         &request_hash,
         deadline,
         provider_profile,
-        provider_id,
-        model_id,
+        &provider_id,
+        &model_id,
         provider_contract,
         &state.config.engine.contract_version,
         &request.message,

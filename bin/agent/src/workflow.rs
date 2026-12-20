@@ -596,22 +596,19 @@ async fn run_generation(
     let memories = memory_agent
         .retrieve(&config.memory, &request.message)
         .await;
-    // Read the credential only after the fixed development profile, request,
-    // source snapshot, and secret checks have passed.
-    let api_key = match std::env::var(&config.profiles.development.openrouter.api_key_env) {
-        Ok(key) if !key.trim().is_empty() => key,
-        _ => {
-            return Ok(WorkflowOutcome::failed(
-                "provider_not_configured",
-                localize(
-                    &request.locale,
-                    "OpenRouter generation is unavailable because its credential is not configured.",
-                ),
-                false,
-            ));
-        }
+    // Resolve credentials only after the request, source snapshot, and secret
+    // checks have passed. Available providers retain primary/fallback order.
+    let providers = config.profiles.development.chat_providers();
+    let Some(primary_provider) = providers.first() else {
+        return Ok(WorkflowOutcome::failed(
+            "provider_not_configured",
+            localize(
+                &request.locale,
+                "No remote generation provider is configured; set OPENROUTER_API_KEY or OPENCODE_API_KEY.",
+            ),
+            false,
+        ));
     };
-    let config_provider = config.profiles.development.openrouter.clone();
     let request_id = request.request_id.clone();
     let locale = request.locale.clone();
     let message = request.message.clone();
@@ -620,7 +617,7 @@ async fn run_generation(
     let base_content_hash = file.sha256.clone();
     let monaco_version = file.monaco_version;
     let max_response_bytes = config.agent.max_provider_response_bytes;
-    let max_context_tokens = config.profiles.development.openrouter.max_context_tokens;
+    let max_context_tokens = primary_provider.max_context_tokens;
     let mut candidate_content = base_content.clone();
     let mut repair_feedback = Vec::new();
     let mut validation_attempt = 0usize;
@@ -655,8 +652,7 @@ async fn run_generation(
         let mut tasks = JoinSet::new();
         subagents::coding::spawn_generate(
             &mut tasks,
-            config_provider.clone(),
-            api_key.clone(),
+            providers.clone(),
             request_id.clone(),
             source_kind,
             locale.clone(),
@@ -741,6 +737,13 @@ async fn run_generation(
                 }
             }
         };
+
+        store.update_operation_provider(
+            operation_id,
+            generated.provider_id,
+            &generated.model_id,
+            &format!("{}.chat-completions.v1", generated.provider_id),
+        )?;
 
         if generated.proposal.is_none() && queue_non_proposal_repair(&mut repair_feedback) {
             validation_attempt = validation_attempt.saturating_add(1);
