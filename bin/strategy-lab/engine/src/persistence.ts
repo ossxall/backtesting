@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS backtests (
   created_at TEXT NOT NULL,
   dataset_path TEXT NOT NULL,
   dataset_hash TEXT NOT NULL,
+  strategy_hash TEXT,
   config_json TEXT NOT NULL,
   engine_version TEXT NOT NULL,
   schema_version INTEGER NOT NULL,
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS indicators (
   parameters_json TEXT NOT NULL,
   schema_version INTEGER NOT NULL,
   visual_json TEXT NOT NULL,
+  contract_hash TEXT,
   PRIMARY KEY (backtest_id, timeframe, indicator_id)
 );
 CREATE TABLE IF NOT EXISTS indicator_outputs (
@@ -70,7 +72,19 @@ export function openDatabase(path: string): Database {
   const db = new Database(path);
   db.exec(SCHEMA);
   migrateTimeframeConstraints(db);
+  ensureReproducibilityColumns(db);
   return db;
+}
+
+function ensureReproducibilityColumns(db: Database): void {
+  const backtestColumns = db.query("PRAGMA table_info(backtests)").all() as Array<{ name: string }>;
+  if (!backtestColumns.some((column) => column.name === "strategy_hash")) {
+    db.exec("ALTER TABLE backtests ADD COLUMN strategy_hash TEXT");
+  }
+  const indicatorColumns = db.query("PRAGMA table_info(indicators)").all() as Array<{ name: string }>;
+  if (!indicatorColumns.some((column) => column.name === "contract_hash")) {
+    db.exec("ALTER TABLE indicators ADD COLUMN contract_hash TEXT");
+  }
 }
 
 function migrateTimeframeConstraints(db: Database): void {
@@ -95,7 +109,13 @@ function migrateTimeframeConstraints(db: Database): void {
       db.exec(SCHEMA);
       db.exec(`
         INSERT INTO candles SELECT * FROM __saved_candles;
-        INSERT INTO indicators SELECT * FROM __saved_indicators;
+        INSERT INTO indicators (
+          backtest_id, indicator_id, version, timeframe, parameters_json,
+          schema_version, visual_json
+        ) SELECT
+          backtest_id, indicator_id, version, timeframe, parameters_json,
+          schema_version, visual_json
+        FROM __saved_indicators;
         INSERT INTO indicator_outputs SELECT * FROM __saved_indicator_outputs;
         INSERT INTO decisions SELECT * FROM __saved_decisions;
         DROP TABLE __saved_decisions;
@@ -189,10 +209,10 @@ export function persistBacktest(path: string, result: BacktestResult): void {
     const persist = db.transaction(() => {
       db.query(`
         INSERT OR IGNORE INTO backtests
-          (id, created_at, dataset_path, dataset_hash, config_json, engine_version, schema_version, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'complete')
+          (id, created_at, dataset_path, dataset_hash, strategy_hash, config_json, engine_version, schema_version, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'complete')
       `).run(result.id, result.createdAt, result.datasetPath, result.datasetHash,
-        json(result.config), ENGINE_VERSION, PERSISTENCE_SCHEMA_VERSION);
+        result.strategyHash ?? null, json(result.config), ENGINE_VERSION, PERSISTENCE_SCHEMA_VERSION);
 
       const existing = db.query("SELECT id FROM backtests WHERE id = ?").get(result.id);
       if (!existing) throw new Error(`Failed to persist backtest '${result.id}'.`);
@@ -210,8 +230,8 @@ export function persistBacktest(path: string, result: BacktestResult): void {
 
       const insertIndicator = db.query(`
         INSERT OR IGNORE INTO indicators
-          (backtest_id, indicator_id, version, timeframe, parameters_json, schema_version, visual_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+          (backtest_id, indicator_id, version, timeframe, parameters_json, schema_version, visual_json, contract_hash)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertOutput = db.query(`
         INSERT OR IGNORE INTO indicator_outputs
@@ -220,7 +240,7 @@ export function persistBacktest(path: string, result: BacktestResult): void {
       `);
       for (const indicator of result.indicators) {
         insertIndicator.run(result.id, indicator.id, indicator.version, indicator.timeframe,
-          json(indicator.parameters), indicator.schemaVersion, json(indicator.visual));
+          json(indicator.parameters), indicator.schemaVersion, json(indicator.visual), indicator.contractHash ?? null);
         const bars = result.candles[indicator.timeframe] ?? [];
         for (let index = 0; index < bars.length; index += 1) {
           insertOutput.run(result.id, indicator.id, indicator.timeframe, index,

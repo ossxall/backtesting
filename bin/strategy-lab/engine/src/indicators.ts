@@ -12,10 +12,13 @@ import {
 } from "./types.ts";
 
 const INDICATOR_ROOT = new URL("../Indicators/", import.meta.url);
+const MAX_INDICATOR_OUTPUT_BYTES = 32_000_000;
+const MAX_TOTAL_INDICATOR_OUTPUT_BYTES = 64_000_000;
 
 interface LoadedIndicator {
   metadata: IndicatorMetadata;
   run: IndicatorModule["run"];
+  contractHash?: string;
 }
 
 interface SelectedIndicator {
@@ -96,6 +99,7 @@ async function loadConfiguredIndicator(
 
 async function requestedIndicators(
   config: BacktestConfig,
+  implementations?: ReadonlyMap<string, IndicatorModule>,
 ): Promise<SelectedIndicator[]> {
   const requested = config.indicators;
   const selected: SelectedIndicator[] = [];
@@ -108,6 +112,21 @@ async function requestedIndicators(
       if (seen.has(id)) throw new Error(`Duplicate indicator id '${id}' for ${timeframe}.`);
       seen.add(id);
       let indicator = loaded.get(id);
+      const injected = implementations?.get(id);
+      if (implementations && !injected) {
+        throw new Error(`Published indicator '${id}' was not provided to the isolated worker.`);
+      }
+      if (!indicator && injected) {
+        indicator = {
+          metadata: injected.definition,
+          run: injected.run,
+          contractHash: injected.contractHash,
+        };
+        if (indicator.metadata.id !== id || typeof indicator.metadata.version !== "string") {
+          throw new TypeError(`Published indicator '${id}' has invalid stable metadata.`);
+        }
+        loaded.set(id, indicator);
+      }
       if (!indicator) {
         indicator = await loadConfiguredIndicator(id);
         loaded.set(id, indicator);
@@ -209,6 +228,9 @@ function canonicalizeOutput(
     validateJson(value, `outputs.${name}`, nullable);
     validateAlignedSeries(value, length, `outputs.${name}`);
   }
+  if (Buffer.byteLength(JSON.stringify(outputs)) > MAX_INDICATOR_OUTPUT_BYTES) {
+    throw new RangeError(`Indicator ${indicator.metadata.id} output exceeds the size limit.`);
+  }
   validateJson(output.visual, "visual", indicator.metadata.visualAllowsNull === true);
   // A JSON roundtrip ensures that what is persisted is exactly the validated value.
   const serialized = JSON.stringify(output.visual);
@@ -216,6 +238,7 @@ function canonicalizeOutput(
   return {
     id: indicator.metadata.id,
     version: indicator.metadata.version,
+    ...(indicator.contractHash ? { contractHash: indicator.contractHash } : {}),
     timeframe,
     parameters: {},
     schemaVersion: 1,
@@ -240,8 +263,9 @@ export function valueAtIndex(value: unknown, index: number, length: number): unk
 export async function runIndicators(
   candles: Partial<Record<Timeframe, import("./types.ts").Candle[]>>,
   config: BacktestConfig,
+  implementations?: ReadonlyMap<string, IndicatorModule>,
 ): Promise<IndicatorOutput[]> {
-  const selected = await requestedIndicators(config);
+  const selected = await requestedIndicators(config, implementations);
   // Keep the chart library as a runtime dependency here so engine typechecking
   // does not pull the library's separate source tree into this package.
   const chartModulePath = new URL(
@@ -250,6 +274,7 @@ export async function runIndicators(
   ).href;
   const { ChartGenerator } = await import(chartModulePath) as { ChartGenerator: unknown };
   const results: IndicatorOutput[] = [];
+  let totalOutputBytes = 0;
   for (const { timeframe, indicator } of selected) {
     const timeframeCandles = candles[timeframe] ?? [];
     const raw = await indicator.run({
@@ -257,6 +282,13 @@ export async function runIndicators(
       ohlcvData: toOhlcvData(timeframeCandles),
     });
     const canonical = canonicalizeOutput(raw, indicator, timeframe, timeframeCandles.length);
+    totalOutputBytes += Buffer.byteLength(JSON.stringify({
+      outputs: canonical.outputs,
+      visual: canonical.visual,
+    }));
+    if (totalOutputBytes > MAX_TOTAL_INDICATOR_OUTPUT_BYTES) {
+      throw new RangeError("Combined indicator outputs exceed the size limit.");
+    }
     canonical.parameters = JSON.parse(
       canonicalJson(indicator.metadata.parameters ?? {}),
     ) as unknown;
@@ -266,9 +298,10 @@ export async function runIndicators(
 }
 
 export function indicatorIdentity(indicators: readonly IndicatorOutput[]): unknown {
-  return indicators.map(({ id, version, timeframe, parameters, schemaVersion, outputs }) => ({
+  return indicators.map(({ id, version, timeframe, parameters, schemaVersion, outputs, contractHash }) => ({
     id,
     version,
+    ...(contractHash ? { contractHash } : {}),
     timeframe,
     parameters,
     schemaVersion,

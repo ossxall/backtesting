@@ -61,6 +61,8 @@ export interface IndicatorResult {
 
 export interface IndicatorModule {
   definition: IndicatorMetadata;
+  /** Present only for an immutable, remotely published implementation. */
+  contractHash?: string;
   run: (input: {
     ChartGenerator: unknown;
     ohlcvData: readonly OhlcvBar[];
@@ -107,6 +109,7 @@ export interface BacktestConfig {
 export interface IndicatorOutput {
   id: string;
   version: string;
+  contractHash?: string;
   timeframe: Timeframe;
   parameters: unknown;
   schemaVersion: number;
@@ -119,6 +122,7 @@ export interface BacktestResult {
   createdAt: string;
   datasetPath: string;
   datasetHash: string;
+  strategyHash?: string;
   config: BacktestConfig;
   candles: Partial<Record<Timeframe, Candle[]>>;
   indicators: IndicatorOutput[];

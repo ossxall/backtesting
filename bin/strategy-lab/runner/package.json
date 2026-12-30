@@ -1,0 +1,8 @@
+{
+  "name": "strategy-lab-runner",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "nats": "2.29.3"
+  }
+}

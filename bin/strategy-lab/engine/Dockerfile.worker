@@ -1,0 +1,17 @@
+FROM oven/bun:1.3.14
+
+ENV NODE_ENV=production
+WORKDIR /workspace/bin/strategy-lab/engine
+
+COPY bin/strategy-lab/engine/package.json bin/strategy-lab/engine/bun.lock ./
+RUN bun install --production --frozen-lockfile
+
+COPY bin/strategy-lab/engine/src ./src
+COPY bin/strategy-lab/engine/worker.ts ./worker.ts
+COPY bin/shared/open-charts /workspace/bin/shared/open-charts
+
+RUN mkdir -p /input /data /output /tmp/backtest-code \
+  && chown -R 10001:10001 /workspace /input /data /output /tmp/backtest-code
+USER 10001:10001
+
+ENTRYPOINT ["bun", "run", "worker.ts"]

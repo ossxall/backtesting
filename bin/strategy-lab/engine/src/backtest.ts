@@ -12,15 +12,22 @@ import {
   type BacktestConfig,
   type BacktestResult,
   type Candle,
+  type IndicatorModule,
+  type StrategyRuleDefinition,
 } from "./types.ts";
 
 export { ENGINE_VERSION, PERSISTENCE_SCHEMA_VERSION } from "./constants.ts";
 
-export const BACKTEST_DATABASE_FILE = resolve(import.meta.dir, "../backtests.sqlite");
+export const BACKTEST_DATABASE_FILE = resolve(
+  process.env.BACKTEST_DATABASE_FILE ?? resolve(import.meta.dir, "../backtests.sqlite"),
+);
 
 export interface RunBacktestOptions {
   datasetPath: string;
   config?: BacktestConfig;
+  indicatorImplementations?: ReadonlyMap<string, IndicatorModule>;
+  strategyImplementation?: StrategyRuleDefinition;
+  strategySourceHash?: string;
 }
 
 export async function calculateBacktest(options: RunBacktestOptions): Promise<BacktestResult> {
@@ -37,12 +44,17 @@ export async function calculateBacktest(options: RunBacktestOptions): Promise<Ba
       timeframe === "1m" ? candles1m : resampleCandles(candles1m, timeframe),
     ]),
   ) as Record<(typeof TIMEFRAMES)[number], Candle[]>;
-  const strategy = await prepareStrategy(config);
-  const indicators = await runIndicators(candles, config);
+  const strategy = await prepareStrategy(
+    config,
+    options.strategyImplementation,
+    options.strategySourceHash,
+  );
+  const indicators = await runIndicators(candles, config, options.indicatorImplementations);
   const decisions = await evaluateStrategy(candles, indicators, strategy);
 
   const identity = {
     datasetHash,
+    ...(options.strategySourceHash ? { strategyHash: options.strategySourceHash } : {}),
     config,
     engineVersion: ENGINE_VERSION,
     persistenceSchemaVersion: PERSISTENCE_SCHEMA_VERSION,

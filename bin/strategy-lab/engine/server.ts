@@ -1,6 +1,8 @@
 import type { Dirent } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { readdir } from "node:fs/promises";
 import { extname, basename, join, resolve } from "node:path";
+import { connect, StringCodec, type NatsConnection } from "nats";
 import { BACKTEST_DATABASE_FILE, runBacktest } from "./src/backtest.ts";
 import {
   BacktestRequestError,
@@ -9,14 +11,42 @@ import {
   parseBacktestRequest,
   resolvePublishedIndicatorContracts,
 } from "./src/backtestRequest.ts";
-import type { BacktestConfig, BacktestResult } from "./src/types.ts";
+import {
+  TIMEFRAMES,
+  type BacktestConfig,
+  type BacktestResult,
+  type Candle,
+  type Timeframe,
+} from "./src/types.ts";
 import { listPersistedBacktests } from "./src/persistence.ts";
+import { sha256 } from "./src/canonical.ts";
+import { hashFile } from "./src/dataset.ts";
+import { readParquetCandles } from "./src/dataset.ts";
+import { resampleCandles } from "./src/resample.ts";
+import {
+  claimJob,
+  countActiveJobs,
+  createJob,
+  expireStaleJobs,
+  failJob,
+  finishJob,
+  getJob,
+  JOB_ID_PATTERN,
+  MAX_JOB_INPUT_BYTES,
+  MAX_JOB_RESULT_BYTES,
+  MAX_JOB_RESULT_EXPANDED_BYTES,
+  readJobInput,
+  removeJobInput,
+  type JobInput,
+} from "./src/jobs.ts";
 
 const DATASET_DIR = resolve(import.meta.dir, "dataset");
 const DATASET_CATALOG_PATH = "/api/strategy-lab/engine/datasets";
 const BACKTESTS_PATH = "/api/strategy-lab/engine/backtests";
 const DATASET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
 const DEFAULT_INDICATORS_SERVICE_URL = "http://127.0.0.1:3003";
+const DEFAULT_JOBS_DIR = resolve(import.meta.dir, ".jobs");
+const JOBS_MAX_IN_FLIGHT = 16;
 
 export type DatasetMetadata = {
   name: string;
@@ -38,6 +68,12 @@ type ApiServerOptions = {
   backtestDatabasePath?: string;
   fetch?: HttpFetch;
   runBacktest?: (options: { datasetPath: string; config: BacktestConfig }) => Promise<BacktestResult>;
+  jobsDirectory?: string;
+  internalPort?: number;
+  runnerHealthUrl?: string;
+  natsUrl?: string;
+  publishJob?: (jobId: string) => Promise<void>;
+  loadCandles?: (datasetPath: string) => Promise<Record<Timeframe, Candle[]>>;
 };
 
 function isMissingPath(error: unknown): boolean {
@@ -110,8 +146,47 @@ export function createApiServer(options: ApiServerOptions = {}) {
     process.env.INDICATORS_SERVICE_URL ??
     DEFAULT_INDICATORS_SERVICE_URL;
   const backtestDatabasePath = options.backtestDatabasePath ?? BACKTEST_DATABASE_FILE;
+  const jobsDirectory = options.jobsDirectory ?? process.env.BACKTEST_JOBS_DIR ?? DEFAULT_JOBS_DIR;
+  const runnerHealthUrl = options.runnerHealthUrl ??
+    process.env.BACKTEST_RUNNER_HEALTH_URL ?? "http://127.0.0.1:8789/health";
+  const natsUrl = options.natsUrl ?? process.env.NATS_URL ?? "nats://127.0.0.1:4222";
+  let publisher: Promise<NatsConnection> | undefined;
 
-  return Bun.serve({
+  async function publishJob(jobId: string): Promise<void> {
+    if (options.publishJob) return options.publishJob(jobId);
+    const pending = publisher ??= connect({ servers: natsUrl, timeout: 2_000 });
+    let connection: NatsConnection;
+    try {
+      connection = await pending;
+    } catch (error) {
+      if (publisher === pending) publisher = undefined;
+      throw error;
+    }
+    try {
+      await connection.jetstream().publish("backtest.jobs", StringCodec().encode(jobId), {
+        msgID: jobId,
+      });
+    } catch (error) {
+      if (publisher === pending) publisher = undefined;
+      void connection.close();
+      throw error;
+    }
+  }
+
+  async function isolatedRunnerReady(): Promise<boolean> {
+    try {
+      const response = await (options.fetch ?? fetch)(runnerHealthUrl, {
+        signal: AbortSignal.timeout(1_500),
+      });
+      if (!response.ok) return false;
+      const health: unknown = await response.json();
+      return isRecord(health) && health.ready === true;
+    } catch {
+      return false;
+    }
+  }
+
+  const server = Bun.serve({
     hostname: options.hostname ?? "127.0.0.1",
     port: options.port ?? 8787,
     async fetch(request) {
@@ -135,6 +210,9 @@ export function createApiServer(options: ApiServerOptions = {}) {
         try {
           const value = await readRequestJson(request);
           const backtestRequest = parseBacktestRequest(value);
+          const needsWorker = Boolean(
+            backtestRequest.strategy || Object.values(backtestRequest.indicators).some((ids) => ids.length > 0),
+          );
           const catalog = await discoverDatasets(datasetDir);
           if (!catalog.datasets.includes(backtestRequest.dataset)) {
             throw new BacktestRequestError(
@@ -148,11 +226,49 @@ export function createApiServer(options: ApiServerOptions = {}) {
             indicatorsServiceUrl,
             options.fetch ?? fetch,
           );
-          if (backtestRequest.strategy || contracts.size > 0) {
-            throw new BacktestRequestError(
-              "Backtest code execution is disabled until strategy and indicator contracts run in an isolated worker.",
-              503,
-            );
+          if (needsWorker) {
+            if (!await isolatedRunnerReady()) {
+              throw new BacktestRequestError(
+                "Isolated backtest runner is unavailable or has not verified Docker and gVisor.",
+                503,
+              );
+            }
+            await expireStaleJobs(backtestDatabasePath, jobsDirectory);
+            if (countActiveJobs(backtestDatabasePath) >= JOBS_MAX_IN_FLIGHT) {
+              throw new BacktestRequestError("Backtest queue is full. Try again later.", 429);
+            }
+
+            const jobId = crypto.randomUUID();
+            const input: JobInput = {
+              version: 1,
+              dataset: backtestRequest.dataset,
+              indicators: backtestRequest.indicators,
+              ...(backtestRequest.strategy ? { strategy: backtestRequest.strategy } : {}),
+              contracts: [...contracts.values()],
+            };
+            const inputSize = Buffer.byteLength(JSON.stringify(input));
+            if (inputSize > MAX_JOB_INPUT_BYTES) {
+              throw new BacktestRequestError("Resolved contracts exceed the aggregate size limit.", 413);
+            }
+            await createJob(backtestDatabasePath, jobsDirectory, jobId, input);
+            console.info(JSON.stringify({ event: "backtest_job_queued", jobId }));
+            try {
+              await publishJob(jobId);
+            } catch {
+              failJob(backtestDatabasePath, jobId, "Unable to publish the backtest job.");
+              await removeJobInput(jobsDirectory, jobId);
+              console.error(JSON.stringify({ event: "backtest_job_publish_failed", jobId }));
+              throw new BacktestRequestError("Backtest queue is unavailable.", 503);
+            }
+            return Response.json({
+              jobId,
+              status: "queued",
+              statusUrl: `${BACKTESTS_PATH}/${jobId}`,
+              resultUrl: `${BACKTESTS_PATH}/${jobId}/result`,
+            }, {
+              status: 202,
+              headers: { "Cache-Control": "no-store" },
+            });
           }
 
           const config: BacktestConfig = {
@@ -184,10 +300,35 @@ export function createApiServer(options: ApiServerOptions = {}) {
           if (error instanceof BacktestRequestError) {
             return Response.json({ error: error.message }, { status: error.status });
           }
-          const message = error instanceof Error ? error.message : String(error);
-          console.error("Failed to run backtest request:", message);
+          console.error(JSON.stringify({ event: "backtest_request_failed" }));
           return Response.json({ error: "Failed to run backtest" }, { status: 500 });
         }
+      }
+
+      const jobMatch = pathname.match(
+        /^\/api\/strategy-lab\/engine\/backtests\/([0-9a-f-]{36})(?:\/(result))?$/i,
+      );
+      if (jobMatch) {
+        if (request.method !== "GET") {
+          return Response.json({ error: "Method not allowed" }, { status: 405 });
+        }
+        const jobId = jobMatch[1]!;
+        if (!JOB_ID_PATTERN.test(jobId)) return Response.json({ error: "Not found" }, { status: 404 });
+        await expireStaleJobs(backtestDatabasePath, jobsDirectory);
+        const job = getJob(backtestDatabasePath, jobId);
+        if (!job) return Response.json({ error: "Not found" }, { status: 404 });
+        if (jobMatch[2] === "result") {
+          if (job.status !== "completed") {
+            return Response.json({ job }, {
+              status: job.status === "failed" ? 409 : 202,
+              headers: { "Cache-Control": "no-store" },
+            });
+          }
+          return Response.json({ result: job.result }, {
+            headers: { "Cache-Control": "no-store" },
+          });
+        }
+        return Response.json({ job }, { headers: { "Cache-Control": "no-store" } });
       }
 
       if (pathname !== DATASET_CATALOG_PATH) {
@@ -207,10 +348,96 @@ export function createApiServer(options: ApiServerOptions = {}) {
         return Response.json({ error: "Failed to load dataset catalog" }, { status: 500 });
       }
     },
+  }) as Bun.Server<unknown> & { internalServer?: Bun.Server<unknown> };
+
+  const internalServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: options.internalPort ?? Number(process.env.BACKTEST_INTERNAL_PORT ?? 8788),
+    async fetch(request) {
+      const url = new URL(request.url);
+      const match = url.pathname.match(/^\/internal\/jobs\/([0-9a-f-]{36})\/(claim|result|fail)$/i);
+      if (!match || !JOB_ID_PATTERN.test(match[1]!)) {
+        return Response.json({ error: "Not found" }, { status: 404 });
+      }
+      const jobId = match[1]!;
+      const action = match[2]!;
+      try {
+        if (action === "claim" && request.method === "POST") {
+          const input = await claimJob(backtestDatabasePath, jobId);
+          return input
+            ? Response.json({ input }, { headers: { "Cache-Control": "no-store" } })
+            : Response.json({ error: "Job is not claimable." }, { status: 409 });
+        }
+        if (action === "result" && request.method === "POST") {
+          let value: unknown;
+          const contentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+          if (contentType === "application/gzip") {
+            const compressed = await readRequestBytes(request, MAX_JOB_RESULT_BYTES);
+            let expanded: Buffer;
+            try {
+              expanded = gunzipSync(compressed, { maxOutputLength: MAX_JOB_RESULT_EXPANDED_BYTES });
+            } catch (error) {
+              if (error instanceof RangeError) throw error;
+              throw new TypeError("Worker artifact is not a valid gzip stream.");
+            }
+            try {
+              value = JSON.parse(new TextDecoder().decode(expanded)) as unknown;
+            } catch {
+              throw new TypeError("Worker artifact is not valid JSON.");
+            }
+          } else {
+            value = await readRequestJson(request, MAX_JOB_RESULT_BYTES);
+          }
+          const input = await readJobInput(backtestDatabasePath, jobId);
+          if (!input) return Response.json({ error: "Job is not running." }, { status: 409 });
+          const datasetPath = resolve(datasetDir, `${input.dataset}.parquet`);
+          const datasetHash = await hashFile(datasetPath);
+          const candles = await (options.loadCandles ?? loadDatasetCandles)(datasetPath);
+          if (await hashFile(datasetPath) !== datasetHash) {
+            throw new TypeError("The authorized dataset changed while the artifact was being validated.");
+          }
+          const result = validateWorkerResult(value, input, datasetHash, datasetPath, candles);
+          const job = await finishJob(backtestDatabasePath, jobId, datasetPath, result);
+          if (!job) return Response.json({ error: "Job not found." }, { status: 404 });
+          await removeJobInput(jobsDirectory, jobId);
+          return Response.json({ job }, { headers: { "Cache-Control": "no-store" } });
+        }
+        if (action === "fail" && request.method === "POST") {
+          const value = await readRequestJson(request, 8_192);
+          const message = isRecord(value) && typeof value.error === "string"
+            ? value.error
+            : "Worker failed.";
+          const job = failJob(backtestDatabasePath, jobId, message);
+          if (!job) return Response.json({ error: "Job not found." }, { status: 404 });
+          await removeJobInput(jobsDirectory, jobId);
+          return Response.json({ job }, { headers: { "Cache-Control": "no-store" } });
+        }
+        return Response.json({ error: "Method not allowed" }, { status: 405 });
+      } catch (error) {
+        console.error(JSON.stringify({ event: "backtest_job_internal_request_failed", jobId, action }));
+        return Response.json({ error: "Invalid or unavailable job payload." }, {
+          status: error instanceof BacktestRequestError
+            ? error.status
+            : error instanceof RangeError
+            ? 413
+            : error instanceof TypeError
+            ? 422
+            : 500,
+        });
+      }
+    },
   });
+  server.internalServer = internalServer;
+  const originalStop = server.stop.bind(server);
+  server.stop = ((closeActiveConnections?: boolean) => {
+    server.internalServer?.stop(closeActiveConnections);
+    void publisher?.then((connection) => connection.close()).catch(() => {});
+    return originalStop(closeActiveConnections);
+  }) as typeof server.stop;
+  return server;
 }
 
-async function readRequestJson(request: Request): Promise<unknown> {
+async function readRequestJson(request: Request, maxBytes = MAX_BACKTEST_REQUEST_BYTES): Promise<unknown> {
   const contentType = request.headers.get("content-type")
     ?.split(";", 1)[0]
     ?.trim()
@@ -218,8 +445,17 @@ async function readRequestJson(request: Request): Promise<unknown> {
   if (contentType !== "application/json") {
     throw new BacktestRequestError("Content-Type must be application/json.", 415);
   }
+  const body = await readRequestBytes(request, maxBytes);
+  try {
+    return JSON.parse(new TextDecoder().decode(body)) as unknown;
+  } catch {
+    throw new BacktestRequestError("Request body must be valid JSON.", 400);
+  }
+}
+
+async function readRequestBytes(request: Request, maxBytes: number): Promise<Uint8Array> {
   const declaredLength = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_BACKTEST_REQUEST_BYTES) {
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     throw new BacktestRequestError("Request body exceeds the size limit.", 413);
   }
   if (!request.body) throw new BacktestRequestError("Request body must be valid JSON.", 400);
@@ -232,7 +468,7 @@ async function readRequestJson(request: Request): Promise<unknown> {
       const { done, value } = await reader.read();
       if (done) break;
       totalBytes += value.byteLength;
-      if (totalBytes > MAX_BACKTEST_REQUEST_BYTES) {
+      if (totalBytes > maxBytes) {
         await reader.cancel();
         throw new BacktestRequestError("Request body exceeds the size limit.", 413);
       }
@@ -248,11 +484,208 @@ async function readRequestJson(request: Request): Promise<unknown> {
     body.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  try {
-    return JSON.parse(new TextDecoder().decode(body)) as unknown;
-  } catch {
-    throw new BacktestRequestError("Request body must be valid JSON.", 400);
+  return body;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function assertSerializableArtifact(value: unknown, path = "result"): void {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new TypeError(`${path} contains a non-finite number.`);
+    return;
   }
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      assertSerializableArtifact(value[index], `${path}[${index}]`);
+    }
+    return;
+  }
+  if (!isRecord(value)) throw new TypeError(`${path} is not JSON serializable.`);
+  for (const [key, nested] of Object.entries(value)) {
+    assertSerializableArtifact(nested, `${path}.${key}`);
+  }
+}
+
+function validateAlignedOutput(value: unknown, length: number, path: string): void {
+  if (Array.isArray(value)) {
+    if (value.length !== length) throw new TypeError(`${path} is not aligned with its candles.`);
+    return;
+  }
+  if (!isRecord(value)) return;
+  if (value.kind === "series" && Array.isArray(value.values)) {
+    if (value.values.length !== length) throw new TypeError(`${path} is not aligned with its candles.`);
+    return;
+  }
+  for (const [key, nested] of Object.entries(value)) {
+    validateAlignedOutput(nested, length, `${path}.${key}`);
+  }
+}
+
+async function loadDatasetCandles(datasetPath: string): Promise<Record<Timeframe, Candle[]>> {
+  const minuteCandles = await readParquetCandles(datasetPath);
+  return Object.fromEntries(
+    TIMEFRAMES.map((timeframe) => [
+      timeframe,
+      timeframe === "1m" ? minuteCandles : resampleCandles(minuteCandles, timeframe),
+    ]),
+  ) as Record<Timeframe, Candle[]>;
+}
+
+function validateWorkerResult(
+  value: unknown,
+  input: JobInput,
+  expectedDatasetHash: string,
+  datasetPath: string,
+  candles: Record<Timeframe, Candle[]>,
+): BacktestResult {
+  if (!isRecord(value)) throw new TypeError("Worker artifact must be a JSON object.");
+  if (Object.keys(value).some((key) =>
+    !["id", "createdAt", "datasetHash", "strategyHash", "config", "indicators", "decisions"].includes(key)
+  )) {
+    throw new TypeError("Worker artifact contains unsupported fields.");
+  }
+  if (
+    typeof value.id !== "string" ||
+    !/^[a-f0-9]{64}$/i.test(value.id) ||
+    typeof value.datasetHash !== "string" ||
+    !/^[a-f0-9]{64}$/i.test(value.datasetHash) ||
+    value.datasetHash !== expectedDatasetHash ||
+    typeof value.createdAt !== "string" ||
+    !Number.isFinite(Date.parse(value.createdAt)) ||
+    !isRecord(value.config) ||
+    value.config.dataset !== input.dataset ||
+    "candles" in value ||
+    "datasetPath" in value ||
+    !Array.isArray(value.indicators) ||
+    !Array.isArray(value.decisions)
+  ) {
+    throw new TypeError("Worker artifact does not match the result schema.");
+  }
+  const configuredIndicators = value.config.indicators;
+  if (!isRecord(configuredIndicators)) throw new TypeError("Worker artifact has invalid indicator config.");
+  if (Object.keys(value.config).some((key) => !["dataset", "indicators", "strategy"].includes(key))) {
+    throw new TypeError("Worker artifact has unsupported config fields.");
+  }
+  if (Object.keys(configuredIndicators).length !== Object.keys(input.indicators).length) {
+    throw new TypeError("Worker artifact config does not match its queued job.");
+  }
+  for (const [timeframe, ids] of Object.entries(input.indicators)) {
+    if (JSON.stringify(configuredIndicators[timeframe]) !== JSON.stringify(ids)) {
+      throw new TypeError("Worker artifact config does not match its queued job.");
+    }
+  }
+  const requested = new Set(
+    Object.entries(input.indicators).flatMap(([timeframe, ids]) => ids.map((id) => `${timeframe}:${id}`)),
+  );
+  const expectedTimeframes = new Set(Object.keys(input.indicators));
+  const candleLengths: Partial<Record<Timeframe, number>> = {};
+  let totalCandles = 0;
+  for (const timeframe of TIMEFRAMES) {
+    const bars = candles[timeframe];
+    if (!Array.isArray(bars)) throw new TypeError(`Engine could not rebuild ${timeframe} candles.`);
+    candleLengths[timeframe] = bars.length;
+    totalCandles += bars.length;
+    if (totalCandles > 10_000_000) throw new RangeError("Worker artifact contains too many candles.");
+    let previousTime = -Infinity;
+    for (let index = 0; index < bars.length; index += 1) {
+      const candle = bars[index];
+      if (
+        !isRecord(candle) ||
+        candle.index !== index ||
+        !Number.isSafeInteger(candle.time) ||
+        (candle.time as number) <= previousTime ||
+        !["open", "high", "low", "close", "volume"].every((key) =>
+          typeof candle[key] === "number" && Number.isFinite(candle[key])
+        ) ||
+        (candle.high as number) < Math.max(candle.open as number, candle.close as number, candle.low as number) ||
+        (candle.low as number) > Math.min(candle.open as number, candle.close as number, candle.high as number) ||
+        (candle.volume as number) < 0
+      ) {
+        throw new TypeError(`Worker artifact has invalid ${timeframe} candle data.`);
+      }
+      previousTime = candle.time as number;
+    }
+  }
+  const seenIndicators = new Set<string>();
+  for (const indicator of value.indicators) {
+    if (
+      !isRecord(indicator) ||
+      typeof indicator.id !== "string" ||
+      typeof indicator.timeframe !== "string" ||
+      !TIMEFRAMES.includes(indicator.timeframe as Timeframe) ||
+      typeof indicator.version !== "string" ||
+      indicator.version.length === 0 ||
+      indicator.version.length > 128 ||
+      indicator.schemaVersion !== 1 ||
+      !("parameters" in indicator) ||
+      typeof indicator.contractHash !== "string" ||
+      !isRecord(indicator.outputs) ||
+      !("visual" in indicator)
+    ) {
+      throw new TypeError("Worker artifact contains an invalid indicator.");
+    }
+    const key = `${indicator.timeframe}:${indicator.id}`;
+    if (!requested.has(key) || seenIndicators.has(key)) {
+      throw new TypeError("Worker artifact contains an unexpected indicator.");
+    }
+    const contract = input.contracts.find((entry) => entry.id === indicator.id);
+    if (!contract || indicator.contractHash !== contract.sha256) {
+      throw new TypeError("Worker artifact contains an unexpected indicator contract hash.");
+    }
+    seenIndicators.add(key);
+    for (const [name, output] of Object.entries(indicator.outputs)) {
+      validateAlignedOutput(output, candleLengths[indicator.timeframe as Timeframe] ?? 0, `indicators.${name}`);
+    }
+  }
+  if (seenIndicators.size !== requested.size) {
+    throw new TypeError("Worker artifact is missing requested indicators.");
+  }
+  for (const [timeframe, ids] of Object.entries(configuredIndicators)) {
+    if (!expectedTimeframes.has(timeframe) || !Array.isArray(ids) ||
+      ids.some((id) => typeof id !== "string" || !input.contracts.some((contract) => contract.id === id))) {
+      throw new TypeError("Worker artifact config does not match its queued job.");
+    }
+  }
+  if (input.strategy) {
+    if (!isRecord(value.config.strategy) ||
+      typeof value.config.strategy.id !== "string" ||
+      typeof value.config.strategy.version !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(value.config.strategy.id) ||
+      value.config.strategy.version.length === 0 ||
+      value.config.strategy.version.length > 128 ||
+      value.strategyHash !== sha256(input.strategy.source)) {
+      throw new TypeError("Worker artifact is missing strategy identity.");
+    }
+  } else if (value.config.strategy !== undefined) {
+    throw new TypeError("Worker artifact contains an unrequested strategy.");
+  } else if (value.strategyHash !== undefined) {
+    throw new TypeError("Worker artifact contains an unrequested strategy hash.");
+  }
+  let decisionBytes = 0;
+  if (value.decisions.length > 100_000) throw new RangeError("Worker artifact contains too many decisions.");
+  for (const decision of value.decisions) {
+    if (
+      !isRecord(decision) ||
+      !Number.isSafeInteger(decision.index) ||
+      (decision.index as number) < 0 ||
+      (decision.index as number) >= (candleLengths["1m"] ?? 0) ||
+      typeof decision.ruleId !== "string" ||
+      (isRecord(value.config.strategy) && decision.ruleId !== value.config.strategy.id) ||
+      !("value" in decision)
+    ) {
+      throw new TypeError("Worker artifact contains an invalid strategy decision.");
+    }
+    const serializedDecision = JSON.stringify(decision.value);
+    decisionBytes += Buffer.byteLength(serializedDecision);
+    if (Buffer.byteLength(serializedDecision) > 16_384 || decisionBytes > 16_000_000) {
+      throw new RangeError("Worker artifact decisions exceed the output limit.");
+    }
+  }
+  assertSerializableArtifact(value);
+  return { ...value, datasetPath, candles } as unknown as BacktestResult;
 }
 
 if (import.meta.main) {

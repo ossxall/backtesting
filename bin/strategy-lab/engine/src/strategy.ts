@@ -15,6 +15,9 @@ import { valueAtIndex } from "./indicators.ts";
 import { canonicalJson } from "./canonical.ts";
 
 const STRATEGY_ROOT = new URL("../Strategy/", import.meta.url);
+const MAX_DECISION_VALUE_BYTES = 16_384;
+const MAX_DECISION_TOTAL_BYTES = 16_000_000;
+const MAX_DECISIONS = 100_000;
 
 interface LoadedRule {
   definition: StrategyRuleDefinition;
@@ -37,6 +40,7 @@ export interface StrategyIdentityEntry {
 export interface PreparedStrategy {
   rule: PreparedStrategyRule | null;
   identity: readonly StrategyIdentityEntry[];
+  sourceHash?: string;
 }
 
 async function loadConfiguredRule(id: string): Promise<LoadedRule> {
@@ -85,10 +89,27 @@ async function loadConfiguredRule(id: string): Promise<LoadedRule> {
   throw new Error(`Unknown strategy rule '${id}'.`);
 }
 
-async function selectedRule(config: BacktestConfig): Promise<PreparedStrategyRule | null> {
+async function selectedRule(
+  config: BacktestConfig,
+  implementation?: StrategyRuleDefinition,
+): Promise<PreparedStrategyRule | null> {
   const requested = config.strategy;
   if (requested === undefined) return null;
-  const rule = await loadConfiguredRule(requested.id);
+  let rule: LoadedRule;
+  if (implementation) {
+    const evaluateOn = implementation.evaluateOn ?? ["1m"];
+    if (
+      !Array.isArray(evaluateOn) ||
+      evaluateOn.length === 0 ||
+      evaluateOn.some((timeframe) => !TIMEFRAMES.includes(timeframe as Timeframe)) ||
+      new Set(evaluateOn).size !== evaluateOn.length
+    ) {
+      throw new TypeError("Injected strategy has an invalid evaluateOn schedule.");
+    }
+    rule = { definition: implementation, evaluateOn: [...evaluateOn] as Timeframe[] };
+  } else {
+    rule = await loadConfiguredRule(requested.id);
+  }
   if (requested.version !== rule.definition.version) {
     throw new Error(`Strategy rule '${requested.id}' version mismatch.`);
   }
@@ -99,8 +120,12 @@ async function selectedRule(config: BacktestConfig): Promise<PreparedStrategyRul
   };
 }
 
-export async function prepareStrategy(config: BacktestConfig): Promise<PreparedStrategy> {
-  const rule = await selectedRule(config);
+export async function prepareStrategy(
+  config: BacktestConfig,
+  implementation?: StrategyRuleDefinition,
+  sourceHash?: string,
+): Promise<PreparedStrategy> {
+  const rule = await selectedRule(config, implementation);
   const identity = rule === null
     ? []
     : [{
@@ -109,11 +134,13 @@ export async function prepareStrategy(config: BacktestConfig): Promise<PreparedS
       parameters: rule.parameters,
       evaluateOn: rule.evaluateOn,
     }];
-  return { rule, identity };
+  return { rule, identity, ...(sourceHash ? { sourceHash } : {}) };
 }
 
 export function strategyIdentity(strategy: PreparedStrategy): unknown {
-  return strategy.identity;
+  return strategy.sourceHash
+    ? { rules: strategy.identity, sourceHash: strategy.sourceHash }
+    : strategy.identity;
 }
 
 function indicatorSnapshotsAtIndex(
@@ -253,6 +280,7 @@ export async function evaluateStrategy(
   if (rule === null) return [];
   const snapshotCursor = createSnapshotCursor(candles, indicators);
   const decisions: Array<{ index: number; ruleId: string; value: unknown }> = [];
+  let decisionBytes = 0;
   for (const candle of candles["1m"] ?? []) {
     const newlyClosed = snapshotCursor.advance(candle.time + TIMEFRAME_MS["1m"]);
     if (!rule.evaluateOn.some((timeframe) => newlyClosed.has(timeframe))) continue;
@@ -261,10 +289,19 @@ export async function evaluateStrategy(
     const { definition, parameters } = rule;
     const value = await definition.run({ index: candle.index, candle, timeframes, parameters });
     if (value !== undefined && value !== null && value !== false) {
+      const serialized = canonicalJson(value);
+      const serializedBytes = Buffer.byteLength(serialized);
+      if (serializedBytes > MAX_DECISION_VALUE_BYTES) {
+        throw new RangeError("Strategy decision exceeds its per-value size limit.");
+      }
+      decisionBytes += serializedBytes;
+      if (decisionBytes > MAX_DECISION_TOTAL_BYTES || decisions.length >= MAX_DECISIONS) {
+        throw new RangeError("Strategy decisions exceed the job output limit.");
+      }
       decisions.push({
         index: candle.index,
         ruleId: definition.id,
-        value: JSON.parse(canonicalJson(value)) as unknown,
+        value: JSON.parse(serialized) as unknown,
       });
     }
   }

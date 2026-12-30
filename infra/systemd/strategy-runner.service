@@ -1,0 +1,35 @@
+[Unit]
+Description=Strategy Lab isolated backtest runner
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=backtest-runner
+Group=backtest-runner
+SupplementaryGroups=docker
+WorkingDirectory=/opt/backtesting/bin/strategy-lab/runner
+EnvironmentFile=/etc/backtesting/runner.env
+ExecStart=/usr/local/bin/bun run index.ts
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+# Docker's daemon must see the runner's bind-mount input path in the host mount
+# namespace; the workspace itself remains private and mode 0700.
+PrivateTmp=false
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/tmp/strategy-backtest-jobs
+TimeoutStopSec=55min
+
+[Install]
+WantedBy=multi-user.target

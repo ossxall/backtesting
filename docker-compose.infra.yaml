@@ -13,6 +13,7 @@ services:
     volumes:
       - ./bin/gateway/nginx/gateway.conf:/etc/nginx/conf.d/default.conf:ro
       - ./bin/gateway/nginx/api-locations.conf:/etc/nginx/snippets/api-locations.conf:ro
+      - ./bin/gateway/nginx/client-ip-allowlist.conf:/etc/nginx/snippets/client-ip-allowlist.conf:ro
       - ./bin/gateway/nginx/proxy-headers.conf:/etc/nginx/snippets/proxy-headers.conf:ro
 
   gateway-production:
@@ -28,6 +29,7 @@ services:
     volumes:
       - ./bin/gateway/nginx/gateway-production.conf:/etc/nginx/conf.d/default.conf:ro
       - ./bin/gateway/nginx/api-locations.conf:/etc/nginx/snippets/api-locations.conf:ro
+      - ./bin/gateway/nginx/client-ip-allowlist.conf:/etc/nginx/snippets/client-ip-allowlist.conf:ro
       - ./bin/gateway/nginx/proxy-headers.conf:/etc/nginx/snippets/proxy-headers.conf:ro
       - ./bin/indicator-lab/ui/dist:/usr/share/nginx/html/indicator:ro
       - ./bin/strategy-lab/ui/dist:/usr/share/nginx/html/strategy:ro

@@ -1,0 +1,20 @@
+export const definition = {
+  id: "rsi14-mean-reversion",
+  version: "1.0.0",
+  evaluateOn: ["15m"],
+
+  run({ timeframes }) {
+    const snapshot = timeframes.get("15m");
+    const rsi = snapshot?.indicators.get("a2f12410-ef8b-45c2-b648-796eb4da14a3");
+
+    const current = rsi?.current?.rsi;
+    const previous = rsi?.previous?.rsi;
+
+    if (typeof current !== "number" || typeof previous !== "number") {
+      return;
+    }
+
+    if (previous < 30 && current >= 30) return "BUY";
+    if (previous > 70 && current <= 70) return "SELL";
+  },
+};

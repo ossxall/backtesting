@@ -14,7 +14,11 @@ import StrategyNode from './components/StrategyNode.vue'
 import BacktestsView from './components/BacktestsView.vue'
 import { lucideIcons } from './icons'
 import { buildBacktestConfig } from './services/backtestConfig'
-import { submitBacktest } from './services/backtest'
+import {
+  getPendingBacktestJobId,
+  resumePendingBacktest as resumeBacktestJob,
+  submitBacktest,
+} from './services/backtest'
 import { useDatasetsStore } from './stores/datasets'
 import { useStrategyStore } from './stores/strategy'
 
@@ -89,6 +93,24 @@ async function initializeDatasets() {
 
 onMounted(() => {
   void initializeDatasets()
+  const pendingJobId = getPendingBacktestJobId()
+  if (!pendingJobId) return
+
+  isBacktestRunning.value = true
+  backtestMessage.value = `Resuming backtest ${pendingJobId.slice(0, 12)}…`
+  void resumeBacktestJob()
+    .then((result) => {
+      if (result) {
+        backtestMessage.value = `Backtest ${result.id.slice(0, 12)} completed · ${result.decisions} decisions`
+      }
+    })
+    .catch((error) => {
+      backtestError.value = true
+      backtestMessage.value = error instanceof Error ? error.message : 'Unable to resume the backtest.'
+    })
+    .finally(() => {
+      isBacktestRunning.value = false
+    })
 })
 
 watch(isStrategySettingsOpen, (isOpen) => {
@@ -129,6 +151,14 @@ async function runBacktest() {
   backtestError.value = false
 
   try {
+    if (getPendingBacktestJobId()) {
+      isBacktestRunning.value = true
+      const result = await resumeBacktestJob()
+      if (result) {
+        backtestMessage.value = `Backtest ${result.id.slice(0, 12)} completed · ${result.decisions} decisions`
+      }
+      return
+    }
     const config = buildBacktestConfig(strategyStore.nodes.map((node) => node.data))
     isBacktestRunning.value = true
     const result = await submitBacktest(config)

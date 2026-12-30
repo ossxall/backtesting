@@ -8,16 +8,21 @@ objetivo inicial es un único VPS Linux con Docker Engine y gVisor (`runsc`).
 
 ## Estado actual
 
-- `bin/strategy-lab/engine/server.ts` valida solicitudes y resuelve contratos
-  publicados. Si una solicitud requiere ejecutar estrategia o indicadores,
-  devuelve `503` con el mensaje de worker aislado.
-- Los módulos locales del engine ejecutan funciones de indicadores y
-  estrategias mediante imports dinámicos. No se deben reutilizar directamente
-  esos imports en la API para ejecutar código recibido por HTTP.
-- `infra/gvisor` contiene instrucciones para instalar `runsc`, pero el flujo de
-  backtesting aún no lo invoca ni comprueba que Docker lo tenga registrado.
-- El engine se ejecuta en el host; no es un servicio de
-  `docker-compose.infra.yaml`.
+- `bin/strategy-lab/engine/server.ts` valida solicitudes, resuelve y verifica
+  hashes de contratos publicados, guarda inputs privados y responde `202` solo
+  cuando el runner está listo. La ruta falla cerrada si faltan auth, Docker,
+  `runsc`, la imagen fijada por digest o JetStream.
+- `bin/strategy-lab/runner/index.ts` consume IDs de JetStream, reclama jobs por
+  el listener interno de loopback y crea contenedores efímeros. El engine no
+  recibe acceso a Docker; el worker calcula estrategia e indicadores juntos.
+- `infra/gvisor` instala `runsc`, reinicia Docker y verifica el runtime. Las
+  unidades `systemd` y el procedimiento del VPS están en `infra/systemd/` y
+  [`infra/strategy-backtests.md`](../infra/strategy-backtests.md).
+- El engine y el runner se ejecutan en el host; no son servicios de
+  `docker-compose.infra.yaml`. La UI maneja `202` y consulta el estado.
+- El gate inicial usa un bearer compartido y limita globalmente la cola. Antes
+  de habilitar tenants múltiples, integrar identidad/cuotas por usuario en el
+  gateway y evaluar un runner en host separado.
 - NATS ya tiene JetStream habilitado en `nats-server.conf`. Los puertos de
   cliente y monitor se publican en loopback (`127.0.0.1`) desde
   `docker-compose.infra.yaml`.

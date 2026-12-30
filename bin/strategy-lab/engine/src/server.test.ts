@@ -83,7 +83,7 @@ describe("discoverDatasets", () => {
         source: "Test Exchange",
       }),
     );
-    const server = createApiServer({ port: 0, datasetDir });
+    const server = createApiServer({ port: 0, internalPort: 0, datasetDir });
 
     try {
       const response = await fetch(
@@ -142,6 +142,7 @@ describe("discoverDatasets", () => {
     } as unknown as BacktestResult;
     const server = createApiServer({
       port: 0,
+      internalPort: 0,
       datasetDir,
       runBacktest: async ({ datasetPath, config }) => {
         receivedPath = datasetPath;
@@ -186,6 +187,7 @@ describe("discoverDatasets", () => {
     });
     const server = createApiServer({
       port: 0,
+      internalPort: 0,
       datasetDir,
       backtestDatabasePath: databasePath,
     });
@@ -217,6 +219,7 @@ describe("discoverDatasets", () => {
     let executions = 0;
     const server = createApiServer({
       port: 0,
+      internalPort: 0,
       datasetDir,
       runBacktest: async () => {
         executions += 1;
@@ -244,7 +247,7 @@ describe("discoverDatasets", () => {
       });
       expect(strategyRequest.status).toBe(503);
       await expect(strategyRequest.json()).resolves.toMatchObject({
-        error: expect.stringContaining("isolated worker"),
+        error: expect.stringContaining("runner"),
       });
       expect(executions).toBe(0);
     } finally {
@@ -260,9 +263,14 @@ describe("discoverDatasets", () => {
     let lookups = 0;
     const server = createApiServer({
       port: 0,
+      internalPort: 0,
       datasetDir,
       indicatorsServiceUrl: "http://indicators.test",
-      fetch: (async () => {
+      runnerHealthUrl: "http://runner.test/health",
+      fetch: (async (input) => {
+        if (String(input) === "http://runner.test/health") {
+          return Response.json({ ready: false });
+        }
         lookups += 1;
         return Response.json({
           id,
@@ -295,9 +303,100 @@ describe("discoverDatasets", () => {
     }
   });
 
+  test("queues jobs and accepts runner calls only on the private listener", async () => {
+    const { root, datasetDir } = await createFixture();
+    await writeFile(join(datasetDir, "market-data.parquet"), "");
+    const databasePath = join(root, "backtests.sqlite");
+    const published: string[] = [];
+    const server = createApiServer({
+      port: 0,
+      datasetDir,
+      backtestDatabasePath: databasePath,
+      jobsDirectory: join(root, "jobs"),
+      internalPort: 0,
+      runnerHealthUrl: "http://runner.test/health",
+      fetch: async () => Response.json({ ready: true }),
+      loadCandles: async () =>
+        Object.fromEntries(TIMEFRAMES.map((timeframe) => [timeframe, []])) as Record<
+          (typeof TIMEFRAMES)[number],
+          []
+        >,
+      publishJob: async (jobId) => { published.push(jobId); },
+    });
+
+    try {
+      const base = `http://127.0.0.1:${server.port}/api/strategy-lab/engine/backtests`;
+      const response = await fetch(base, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          dataset: "market-data",
+          indicators: {},
+          strategy: { source: "export const definition = { id: 'sample', version: '1', run() {} };" },
+        }),
+      });
+      expect(response.status).toBe(202);
+      const queued = await response.json() as { jobId: string; statusUrl: string };
+      expect(published).toEqual([queued.jobId]);
+
+      const publicInternalRoute = await fetch(
+        `http://127.0.0.1:${server.port}/api/strategy-lab/engine/internal/jobs/${queued.jobId}/claim`,
+        { method: "POST" },
+      );
+      expect(publicInternalRoute.status).toBe(404);
+
+      const internalBase = `http://127.0.0.1:${server.internalServer!.port}/internal/jobs/${queued.jobId}`;
+      const claim = await fetch(`${internalBase}/claim`, {
+        method: "POST",
+      });
+      expect(claim.status).toBe(200);
+      await expect(claim.json()).resolves.toMatchObject({
+        input: { dataset: "market-data", strategy: { source: expect.any(String) } },
+      });
+
+      const malformedGzip = await fetch(`${internalBase}/result`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/gzip",
+        },
+        body: new Uint8Array([1, 2, 3]),
+      });
+      expect(malformedGzip.status).toBe(422);
+
+      const artifact = {
+        id: "c".repeat(64),
+        createdAt: "2026-03-01T12:30:00.000Z",
+        datasetHash: sha256(""),
+        strategyHash: sha256("export const definition = { id: 'sample', version: '1', run() {} };"),
+        config: {
+          dataset: "market-data",
+          indicators: {},
+          strategy: { id: "sample", version: "1" },
+        },
+        indicators: [],
+        decisions: [],
+      };
+      const resultResponse = await fetch(`${internalBase}/result`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(artifact),
+      });
+      expect(resultResponse.status).toBe(200);
+      const status = await fetch(`${base}/${queued.jobId}`);
+      expect(status.status).toBe(200);
+      await expect(status.json()).resolves.toMatchObject({
+        job: { status: "completed", result: { id: "c".repeat(64) } },
+      });
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("rejects unsupported timeframe and non-JSON requests", async () => {
     const { datasetDir } = await createFixture();
-    const server = createApiServer({ port: 0, datasetDir });
+    const server = createApiServer({ port: 0, internalPort: 0, datasetDir });
     try {
       const url = `http://127.0.0.1:${server.port}/api/strategy-lab/engine/backtests`;
       const invalidTimeframe = await fetch(url, {

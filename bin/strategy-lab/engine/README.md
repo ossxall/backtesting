@@ -25,12 +25,17 @@ Set `INDICATORS_SERVICE_URL` to override its default base URL
 (`http://127.0.0.1:3003`). Retrieved contract IDs, schema versions, and SHA-256
 hashes are checked; no local indicator fallback is used.
 
-**Code execution is intentionally disabled on this HTTP route for now.** The
-route returns `503` when strategy source or published indicator code needs to
-run. The source must not be evaluated in the HTTP process; enabling it requires
-the isolated worker and resource restrictions described in
-[`docs/improve.md`](../../../docs/improve.md). A request with no strategy and no
-indicators can run synchronously and returns a compact result summary.
+Strategy source and published indicator code never run in the HTTP process.
+Requests that need code are queued and return `202` with a `jobId` only when the
+isolated runner, Docker `runsc` runtime, pinned worker image, and API bearer token
+are ready. Otherwise they fail closed with `503`; there is no local execution
+fallback. The runner consumes only job IDs from JetStream, launches one
+network-disabled, resource-limited worker container, validates its artifact, and
+persists the result. The UI polls job status and asks for a bearer token when
+needed. See [`infra/strategy-backtests.md`](../../../infra/strategy-backtests.md)
+and [`docs/improve.md`](../../../docs/improve.md) for deployment details. A
+request with no strategy and no indicators can still run synchronously and
+returns a compact result summary.
 
 The engine supports `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`,
 `8h`, `12h`, `1d`, `3d`, and `1w`. Resampling requires complete minute bars;

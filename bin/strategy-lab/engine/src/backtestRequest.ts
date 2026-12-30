@@ -73,6 +73,13 @@ export function parseBacktestRequest(value: unknown): BacktestRequest {
       indicators[timeframe as Timeframe] = [...ids];
     }
   }
+  const selectedIds = Object.values(indicators).flat();
+  if (selectedIds.length > 24 || new Set(selectedIds).size > 8) {
+    throw new BacktestRequestError(
+      "A backtest may select at most 24 indicator/timeframe pairs and 8 unique published indicators.",
+      413,
+    );
+  }
 
   let strategy: BacktestRequest["strategy"];
   if (value.strategy !== undefined) {
@@ -100,13 +107,12 @@ export async function resolvePublishedIndicatorContracts(
   fetcher: HttpFetch = fetch,
 ): Promise<Map<string, PublishedIndicatorContract>> {
   const ids = [...new Set(Object.values(request.indicators).flat())];
-  const resolved = new Map<string, PublishedIndicatorContract>();
   const baseUrl = new URL(serviceUrl);
   if (baseUrl.protocol !== "http:" && baseUrl.protocol !== "https:") {
     throw new BacktestRequestError("Indicators Service URL must use HTTP or HTTPS.", 500);
   }
 
-  for (const id of ids) {
+  const entries = await Promise.all(ids.map(async (id): Promise<[string, PublishedIndicatorContract]> => {
     let response: Response;
     try {
       const url = new URL(
@@ -166,15 +172,15 @@ export async function resolvePublishedIndicatorContracts(
       );
     }
 
-    resolved.set(id, {
+    return [id, {
       id,
       contractTs: value.contractTs,
       sha256: value.sha256.toLowerCase(),
       contractSchemaVersion: value.contractSchemaVersion,
-    });
-  }
+    }];
+  }));
 
-  return resolved;
+  return new Map(entries);
 }
 
 async function readBoundedResponse(response: Response, maxBytes: number): Promise<string> {

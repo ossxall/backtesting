@@ -4,7 +4,10 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "server": "bun run server.ts"
+    "server": "bun run server.ts",
+    "runner": "bun run ../runner/index.ts",
+    "worker": "bun run worker.ts",
+    "test": "bun test"
   },
   "devDependencies": {
     "@types/bun": "latest"
@@ -13,6 +16,7 @@
     "typescript": "^5"
   },
   "dependencies": {
-    "hyparquet": "^1.35.3"
+    "hyparquet": "^1.35.3",
+    "nats": "^2.29.3"
   }
 }
