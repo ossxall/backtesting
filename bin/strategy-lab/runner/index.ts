@@ -467,9 +467,9 @@ async function runWorker(
     "--pids-limit=64",
     "--ulimit", "nofile=256:256",
     "--tmpfs", `/tmp:rw,noexec,nosuid,nodev,size=64m,uid=${uid},gid=${gid}`,
-    "--tmpfs", `/output:rw,noexec,nosuid,nodev,size=64m,uid=${uid},gid=${gid}`,
     "--mount", `type=bind,src=${inputPath},dst=/input/job.json,readonly`,
     "--mount", `type=bind,src=${datasetPath},dst=/data/dataset.parquet,readonly`,
+    "--mount", `type=bind,src=${outputDirectory},dst=/output`,
     image,
   ];
   const stdoutProgress = new WorkerProgressParser(jobId);
@@ -533,11 +533,6 @@ async function runWorker(
       jobId,
       durationMs: Math.round(performance.now() - startedAt),
     });
-    await command(docker, [
-      "cp",
-      `${containerName}:/output/result.json.gz`,
-      outputPath,
-    ], { timeoutMs: 30_000 });
     const stat = await lstat(outputPath);
     if (!stat.isFile() || stat.size > MAX_JOB_RESULT_BYTES) {
       throw new RangeError("Worker artifact is missing or exceeds the size limit.");
