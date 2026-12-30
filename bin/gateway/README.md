@@ -58,6 +58,7 @@ stop one before starting the other.
 | `/api/user/*` | Indicator user service (`127.0.0.1:3002`) |
 | `/api/indicator-lab/indicators/*` | Indicators catalog (`127.0.0.1:3003`) |
 | `/api/compile`, `/api/contract` | Indicator compiler (`127.0.0.1:4174`) |
+| `/api/strategy-lab/strategies*` | Strategy Lab persistence API (`127.0.0.1:3004`) |
 | `/api/strategy-lab/engine/*` | Strategy engine API (`127.0.0.1:8787`) |
 
 Unknown `/api/*` paths return `404` instead of being sent to an arbitrary
@@ -74,5 +75,8 @@ backend. Agent event streams have response buffering disabled.
   Keep the gateway local; before any external exposure, add TLS and
   authentication/access control, then deliberately configure trusted bind
   addresses and real hostnames.
+- Strategy Lab strategy persistence is also single-user and unauthenticated.
+  Keep its service on loopback and do not expose this route outside the trusted
+  local gateway.
 - PostgreSQL, Redis, and NATS are infrastructure protocols, not HTTP APIs.
   Their host-published ports are restricted to loopback.

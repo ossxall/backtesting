@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { openReplay } from "../../replay-service/index.ts";
+import { openReplay } from "../../replay/index.ts";
 import { persistBacktest } from "./persistence.ts";
 import type { BacktestResult, Candle } from "./types.ts";
 

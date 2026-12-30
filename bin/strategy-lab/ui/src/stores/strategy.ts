@@ -10,6 +10,7 @@ import {
   type StrategyData,
 } from '../blocks'
 import type { PublishedIndicator } from '../services/indicators'
+import type { PersistedStrategy, StrategyDocument } from '../services/strategies'
 
 type StrategyFlowNode = Node<StrategyData, 'strategy'>
 
@@ -125,6 +126,8 @@ export const useStrategyStore = defineStore('strategy', () => {
   const edges = shallowRef<Edge[]>(createInitialEdges())
   const strategyName = ref('Untitled strategy')
   const initialCapital = ref(10_000)
+  const persistedId = ref<string | null>(null)
+  const persistedRevision = ref<number | null>(null)
   let nextNodeId = 5
   let nextIndicatorId = 1
 
@@ -246,13 +249,79 @@ export const useStrategyStore = defineStore('strategy', () => {
     if (Number.isFinite(value) && value >= 0) initialCapital.value = value
   }
 
+  function toDocument(): StrategyDocument {
+    return {
+      version: 1,
+      nodes: nodes.value.map((node) => ({
+        id: node.id,
+        type: 'strategy',
+        data: {
+          ...node.data,
+          ...(node.data.indicators
+            ? { indicators: node.data.indicators.map((indicator) => ({ ...indicator })) }
+            : {}),
+          ...(node.data.timeframes ? { timeframes: [...node.data.timeframes] } : {}),
+        },
+      })),
+      edges: edges.value.map(({ id, source, target }) => ({ id, source, target })),
+      initialCapital: initialCapital.value,
+    }
+  }
+
+  function restoreStrategy(strategy: PersistedStrategy) {
+    nodes.value = strategy.document.nodes.map((node, index) => ({
+      id: node.id,
+      type: 'strategy',
+      position: getBlockPosition(node.data.blockId, index + 1),
+      data: {
+        ...node.data,
+        ...(node.data.indicators
+          ? { indicators: node.data.indicators.map((indicator) => ({ ...indicator })) }
+          : {}),
+        ...(node.data.timeframes ? { timeframes: [...node.data.timeframes] } : {}),
+      },
+    }))
+    edges.value = strategy.document.edges.map((edge) => ({ ...edge }))
+    strategyName.value = strategy.name
+    initialCapital.value = strategy.document.initialCapital
+    persistedId.value = strategy.id
+    persistedRevision.value = strategy.revision
+
+    nextNodeId = Math.max(
+      4,
+      ...nodes.value.map((node) => {
+        const match = /^block-(\d+)$/.exec(node.id)
+        return match ? Number(match[1]) : 0
+      }),
+    ) + 1
+    nextIndicatorId = Math.max(
+      0,
+      ...nodes.value.flatMap((node) =>
+        (node.data.indicators ?? []).map((indicator) => {
+          const match = /-indicator-(\d+)$/.exec(indicator.id)
+          return match ? Number(match[1]) : 0
+        }),
+      ),
+    ) + 1
+  }
+
+  function setPersistedIdentity(id: string, revision: number) {
+    persistedId.value = id
+    persistedRevision.value = revision
+  }
+
   return {
     nodes,
     edges,
     strategyName,
     initialCapital,
+    persistedId,
+    persistedRevision,
     selectedNode,
     nodeCount,
+    toDocument,
+    restoreStrategy,
+    setPersistedIdentity,
     canAddBlock,
     addBlock,
     setDataset,

@@ -1,6 +1,34 @@
 import { describe, expect, test } from "bun:test";
 import { assertSerializableConfig, runIndicators, valueAtIndex } from "./indicators.ts";
-import type { BacktestConfig, Candle } from "./types.ts";
+import type { BacktestConfig, Candle, IndicatorModule } from "./types.ts";
+
+// A deterministic injected stub keeps these tests about ordering, schema, and
+// alignment without depending on a bundled local indicator implementation.
+const rsiFixture: IndicatorModule = {
+  definition: {
+    id: "rsi",
+    version: "1.0.0",
+    parameters: {
+      period: 14,
+      overboughtLevel: 70,
+      oversoldLevel: 30,
+    },
+  },
+  run({ ohlcvData }) {
+    return {
+      schemaVersion: 1,
+      outputs: {
+        rsi: {
+          kind: "series",
+          values: ohlcvData.map(({ close }) => close),
+        },
+      },
+      visual: {},
+    };
+  },
+};
+
+const rsiImplementations = new Map([["rsi", rsiFixture]]);
 
 function candles(count: number, timeframeMs: number): Candle[] {
   return Array.from({ length: count }, (_, index) => ({
@@ -51,7 +79,7 @@ describe("indicator contract", () => {
     );
   });
 
-  test("runs timeframes in stable order and preserves aligned RSI outputs", async () => {
+  test("runs injected indicators in stable order and preserves aligned outputs", async () => {
     const result = await runIndicators({
       "1m": candles(4, 60_000),
       "30m": candles(16, 30 * 60_000),
@@ -61,7 +89,7 @@ describe("indicator contract", () => {
         "30m": ["rsi"],
         "1h": ["rsi"],
       },
-    });
+    }, rsiImplementations);
 
     expect(result.map(({ timeframe, id }) => `${timeframe}/${id}`)).toEqual([
       "30m/rsi",
@@ -132,8 +160,8 @@ describe("indicator contract", () => {
         "1h": ["rsi"],
       },
     };
-    const fullResults = await runIndicators(fullCandles, config);
-    const prefixResults = await runIndicators(prefixCandles, config);
+    const fullResults = await runIndicators(fullCandles, config, rsiImplementations);
+    const prefixResults = await runIndicators(prefixCandles, config, rsiImplementations);
 
     expect(prefixResults.map(({ timeframe, id }) => `${timeframe}/${id}`)).toEqual(
       fullResults.map(({ timeframe, id }) => `${timeframe}/${id}`),

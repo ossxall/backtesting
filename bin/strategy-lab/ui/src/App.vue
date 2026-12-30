@@ -19,6 +19,21 @@ import {
   resumePendingBacktest as resumeBacktestJob,
   submitBacktest,
 } from './services/backtest'
+import {
+  createStrategy,
+  getStrategy,
+  listStrategies,
+  StrategyApiError,
+  updateStrategy,
+  type PersistedStrategy,
+  type StrategySummary,
+} from './services/strategies'
+import {
+  hasStrategyChanges,
+  restoredStrategySaveState,
+  strategySaveStatusText,
+  type StrategySaveState,
+} from './services/strategyPersistenceState'
 import { useDatasetsStore } from './stores/datasets'
 import { useStrategyStore } from './stores/strategy'
 
@@ -33,6 +48,8 @@ const {
   nodeCount,
   strategyName,
   initialCapital,
+  persistedId,
+  persistedRevision,
 } = storeToRefs(strategyStore)
 const {
   datasets,
@@ -52,7 +69,26 @@ const isStrategySettingsOpen = ref(false)
 const isBacktestRunning = ref(false)
 const backtestMessage = ref('')
 const backtestError = ref(false)
+const saveState = ref<StrategySaveState>('loading')
+const saveError = ref('')
+const savedStrategies = ref<StrategySummary[]>([])
+const strategiesLoading = ref(false)
+const strategiesError = ref('')
+const persistenceReady = ref(false)
+const isStrategyLibraryOpen = ref(false)
+const isNamePromptOpen = ref(false)
+const isCreatingStrategy = ref(false)
+const pendingStrategyName = ref('')
+const strategyLibraryDialog = ref<HTMLDialogElement | null>(null)
+const namePromptDialog = ref<HTMLDialogElement | null>(null)
 const strategySettingsDialog = ref<HTMLDialogElement | null>(null)
+const strategyDocumentSignature = computed(() => stableJson(strategyStore.toDocument()))
+const saveStatusText = computed(() =>
+  strategySaveStatusText(saveState.value, persistedId.value !== null),
+)
+const canRetrySave = computed(
+  () => saveState.value === 'error' && !saveError.value.toLowerCase().includes('changed elsewhere'),
+)
 const selectedNodeTitle = computed(() => {
   const node = selectedNode.value
   if (!node) return ''
@@ -80,6 +116,8 @@ const formattedInitialCapital = computed(() =>
 async function initializeDatasets() {
   await datasetsStore.loadDatasets()
 
+  if (datasetsStore.datasets.length === 0) return
+
   const datasetNode = strategyStore.nodes.find((node) => node.data.blockId === 'dataset')
   if (!datasetNode) return
 
@@ -91,8 +129,290 @@ async function initializeDatasets() {
   if (nextDataset !== currentDataset) strategyStore.setDataset(datasetNode.id, nextDataset)
 }
 
+let lastObservedDocument = ''
+let lastObservedName = ''
+let lastSavedDocument = ''
+let lastSavedName = ''
+let saveTimer: number | undefined
+let saveInProgress: Promise<void> | null = null
+let saveAgainAfterCurrent = false
+
+function documentSnapshot(): string {
+  return strategyDocumentSignature.value
+}
+
+function hasUnsavedChanges(): boolean {
+  return hasStrategyChanges(
+    documentSnapshot(),
+    lastSavedDocument,
+    strategyName.value,
+    lastSavedName,
+  )
+}
+
+function openNamePrompt() {
+  pendingStrategyName.value =
+    strategyName.value !== 'Untitled strategy' ? strategyName.value : ''
+  isNamePromptOpen.value = true
+}
+
+function scheduleStrategySave(delay = 600) {
+  if (saveTimer !== undefined) window.clearTimeout(saveTimer)
+  saveTimer = window.setTimeout(() => {
+    saveTimer = undefined
+    void persistStrategyChanges()
+  }, delay)
+}
+
+function updateSavedStrategySummary(strategy: StrategySummary) {
+  savedStrategies.value = [
+    strategy,
+    ...savedStrategies.value.filter((saved) => saved.id !== strategy.id),
+  ].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+}
+
+async function persistStrategyChanges() {
+  if (!persistenceReady.value) return
+  if (!persistedId.value) {
+    if (!isCreatingStrategy.value) openNamePrompt()
+    return
+  }
+  if (saveInProgress) {
+    saveAgainAfterCurrent = true
+    return
+  }
+
+  const strategyId = persistedId.value
+  const revision = persistedRevision.value
+  if (revision === null) {
+    saveError.value = 'The saved strategy revision is unavailable. Reopen the strategy before saving.'
+    saveState.value = 'error'
+    return
+  }
+  const documentJson = documentSnapshot()
+  const document = JSON.parse(documentJson) as ReturnType<typeof strategyStore.toDocument>
+  const name = strategyName.value.trim()
+  if (!name) {
+    saveError.value = 'Strategy names cannot be empty.'
+    saveState.value = 'error'
+    return
+  }
+
+  const update: {
+    expectedRevision: number
+    name?: string
+    document?: ReturnType<typeof strategyStore.toDocument>
+  } = { expectedRevision: revision }
+  if (documentJson !== lastSavedDocument) update.document = document
+  if (name !== lastSavedName) update.name = name
+  if (!update.document && !update.name) {
+    saveState.value = 'saved'
+    saveError.value = ''
+    return
+  }
+
+  saveState.value = 'saving'
+  saveError.value = ''
+  saveInProgress = (async () => {
+    const updated = await updateStrategy(strategyId, update)
+    strategyStore.setPersistedIdentity(updated.id, updated.revision)
+    if (strategyName.value.trim() === name) strategyName.value = updated.name
+    lastSavedDocument = stableJson(updated.document)
+    lastSavedName = updated.name
+    updateSavedStrategySummary(updated)
+    const changedDuringSave =
+      documentSnapshot() !== lastSavedDocument || strategyName.value.trim() !== lastSavedName
+    saveState.value = changedDuringSave ? 'unsaved' : 'saved'
+    if (changedDuringSave) saveAgainAfterCurrent = true
+  })()
+
+  try {
+    await saveInProgress
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to save this strategy.'
+    saveError.value =
+      error instanceof StrategyApiError && error.status === 409
+        ? `${message} Open the saved version to resolve the conflict.`
+        : message
+    saveState.value = 'error'
+    saveAgainAfterCurrent = false
+  } finally {
+    saveInProgress = null
+    if (saveAgainAfterCurrent && saveState.value !== 'error') {
+      saveAgainAfterCurrent = false
+      scheduleStrategySave(0)
+    }
+  }
+}
+
+async function createDraftStrategy() {
+  const name = pendingStrategyName.value.trim()
+  if (!name) {
+    saveError.value = 'Enter a name for this strategy.'
+    return
+  }
+  if (isCreatingStrategy.value) return
+
+  isCreatingStrategy.value = true
+  saveState.value = 'saving'
+  saveError.value = ''
+  const documentJson = documentSnapshot()
+  const document = JSON.parse(documentJson) as ReturnType<typeof strategyStore.toDocument>
+  try {
+    const created = await createStrategy(name, document)
+    strategyName.value = created.name
+    strategyStore.setPersistedIdentity(created.id, created.revision)
+    localStorage.setItem('strategy-lab:last-strategy-id', created.id)
+    lastSavedDocument = stableJson(created.document)
+    lastSavedName = created.name
+    updateSavedStrategySummary(created)
+    lastObservedDocument = documentSnapshot()
+    lastObservedName = strategyName.value
+    saveState.value =
+      documentSnapshot() === lastSavedDocument && strategyName.value.trim() === lastSavedName
+        ? 'saved'
+        : 'unsaved'
+    isNamePromptOpen.value = false
+    pendingStrategyName.value = ''
+    if (saveState.value === 'unsaved') scheduleStrategySave(0)
+  } catch (error) {
+    saveError.value = error instanceof Error ? error.message : 'Unable to save this strategy.'
+    saveState.value = 'error'
+  } finally {
+    isCreatingStrategy.value = false
+  }
+}
+
+function cancelNamePrompt() {
+  isNamePromptOpen.value = false
+  if (saveState.value !== 'error') saveState.value = 'unsaved'
+}
+
+function retryStrategySave() {
+  if (!persistedId.value) {
+    openNamePrompt()
+    return
+  }
+  scheduleStrategySave(0)
+}
+
+async function refreshSavedStrategies() {
+  strategiesLoading.value = true
+  strategiesError.value = ''
+  try {
+    savedStrategies.value = await listStrategies()
+  } catch (error) {
+    strategiesError.value =
+      error instanceof Error ? error.message : 'Unable to load saved strategies.'
+  } finally {
+    strategiesLoading.value = false
+  }
+}
+
+async function openStrategyLibrary() {
+  isStrategyLibraryOpen.value = true
+  void refreshSavedStrategies()
+}
+
+async function openSavedStrategy(id: string) {
+  if (saveInProgress) {
+    strategiesError.value = 'Wait for the current save to finish before opening another strategy.'
+    return
+  }
+  if (hasUnsavedChanges() && !window.confirm('Discard unsaved strategy changes and open another strategy?')) {
+    return
+  }
+  if (saveTimer !== undefined) {
+    window.clearTimeout(saveTimer)
+    saveTimer = undefined
+  }
+
+  strategiesLoading.value = true
+  strategiesError.value = ''
+  try {
+    const strategy = await getStrategy(id)
+    restorePersistedStrategy(strategy)
+    isStrategyLibraryOpen.value = false
+  } catch (error) {
+    strategiesError.value = error instanceof Error ? error.message : 'Unable to open this strategy.'
+  } finally {
+    strategiesLoading.value = false
+  }
+}
+
+function restorePersistedStrategy(strategy: PersistedStrategy) {
+  strategyStore.restoreStrategy(strategy)
+  localStorage.setItem('strategy-lab:last-strategy-id', strategy.id)
+  lastSavedDocument = stableJson(strategy.document)
+  lastSavedName = strategy.name
+  lastObservedDocument = lastSavedDocument
+  lastObservedName = strategy.name
+  saveError.value = ''
+  saveState.value = 'saved'
+}
+
+async function initializeStrategyPersistence() {
+  let restored = false
+  try {
+    savedStrategies.value = await listStrategies()
+    const previousId = localStorage.getItem('strategy-lab:last-strategy-id')
+    if (previousId) {
+      try {
+        restorePersistedStrategy(await getStrategy(previousId))
+        restored = true
+      } catch (error) {
+        if (error instanceof StrategyApiError && error.status === 404) {
+          localStorage.removeItem('strategy-lab:last-strategy-id')
+        } else {
+          strategiesError.value =
+            error instanceof Error ? error.message : 'Unable to restore the previous strategy.'
+        }
+      }
+    }
+  } catch (error) {
+    strategiesError.value =
+      error instanceof Error ? error.message : 'Unable to connect to the strategy service.'
+  }
+
+  await initializeDatasets()
+  lastObservedDocument = documentSnapshot()
+  lastObservedName = strategyName.value
+  if (restored) {
+    saveState.value = restoredStrategySaveState(
+      documentSnapshot(),
+      lastSavedDocument,
+      strategyName.value,
+      lastSavedName,
+    )
+  } else {
+    // Defaults (including the initial dataset selection) are the draft baseline,
+    // not user edits that should trigger a first-save prompt.
+    lastSavedDocument = documentSnapshot()
+    lastSavedName = strategyName.value.trim()
+    saveState.value = 'draft'
+  }
+  persistenceReady.value = true
+  if (restored && saveState.value === 'unsaved') scheduleStrategySave()
+}
+
+watch([strategyDocumentSignature, strategyName], ([document, name]) => {
+  if (!persistenceReady.value) return
+  if (document === lastObservedDocument && name === lastObservedName) return
+  lastObservedDocument = document
+  lastObservedName = name
+  if (isCreatingStrategy.value) return
+
+  saveState.value = 'unsaved'
+  saveError.value = ''
+  if (!persistedId.value) {
+    openNamePrompt()
+    return
+  }
+  scheduleStrategySave()
+})
+
 onMounted(() => {
-  void initializeDatasets()
+  void initializeStrategyPersistence()
   const pendingJobId = getPendingBacktestJobId()
   if (!pendingJobId) return
 
@@ -120,6 +440,38 @@ watch(isStrategySettingsOpen, (isOpen) => {
   if (isOpen && !dialog.open) dialog.showModal()
   if (!isOpen && dialog.open) dialog.close()
 })
+
+watch(isStrategyLibraryOpen, (isOpen) => {
+  const dialog = strategyLibraryDialog.value
+  if (!dialog) return
+
+  if (isOpen && !dialog.open) dialog.showModal()
+  if (!isOpen && dialog.open) dialog.close()
+})
+
+watch(isNamePromptOpen, (isOpen) => {
+  const dialog = namePromptDialog.value
+  if (!dialog) return
+
+  if (isOpen && !dialog.open) dialog.showModal()
+  if (!isOpen && dialog.open) dialog.close()
+})
+
+watch(strategyLibraryDialog, (dialog) => {
+  if (dialog && isStrategyLibraryOpen.value && !dialog.open) dialog.showModal()
+})
+
+watch(namePromptDialog, (dialog) => {
+  if (dialog && isNamePromptOpen.value && !dialog.open) dialog.showModal()
+})
+
+function closeStrategyLibrary() {
+  isStrategyLibraryOpen.value = false
+}
+
+function closeNamePrompt() {
+  if (!isCreatingStrategy.value && isNamePromptOpen.value) cancelNamePrompt()
+}
 
 function closeStrategySettings() {
   isStrategySettingsOpen.value = false
@@ -201,6 +553,21 @@ function toggleView() {
 
   openIndicatorLab()
 }
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableJson(item)).join(',')}]`
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value)
+      .filter(([, item]) => item !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+    return `{${entries
+      .map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
 </script>
 
 <template>
@@ -253,13 +620,53 @@ function toggleView() {
       </div>
 
       <div v-if="activeView === 'strategy'" class="topbar-actions">
-        <span class="saved-state"><span class="saved-dot"></span> All changes saved</span>
+        <span class="saved-state" :class="`save-state-${saveState}`" role="status" aria-live="polite">
+          <span class="saved-dot"></span>{{ saveStatusText }}
+        </span>
+        <span v-if="saveState === 'error'" class="save-error-detail" role="alert" :title="saveError">
+          {{ saveError }}
+        </span>
+        <UButton
+          v-if="saveState === 'unsaved' && !persistedId"
+          class="save-name-button"
+          type="button"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          @click="openNamePrompt"
+        >Save as…</UButton>
+        <UButton
+          v-if="saveState === 'error' && canRetrySave"
+          class="save-name-button"
+          type="button"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          @click="retryStrategySave"
+        >Retry</UButton>
+        <UButton
+          class="library-button"
+          type="button"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          aria-label="Open saved strategies"
+          title="Open saved strategies"
+          @click="openStrategyLibrary"
+        >
+          <component :is="lucideIcons.list" :size="14" aria-hidden="true" />
+          <span>Open</span>
+        </UButton>
         <UButton class="run-button" type="button" color="neutral" variant="solid" size="xs" :disabled="isBacktestRunning" @click="runBacktest">
           <component :is="lucideIcons.play" :size="11" aria-hidden="true" />
           {{ isBacktestRunning ? 'Running…' : 'Run backtest' }}
         </UButton>
       </div>
     </header>
+
+    <div v-if="!persistenceReady" class="workspace-loading" role="status">
+      Loading Strategy Lab…
+    </div>
 
     <nav class="activity-rail" aria-label="Main navigation">
       <UButton
@@ -482,11 +889,125 @@ function toggleView() {
         <div class="input-with-suffix"><span class="currency-prefix">$</span><input id="capital" :value="formattedInitialCapital" inputmode="decimal" @change="updateInitialCapital" /><span class="currency-suffix">USD</span></div>
       </div>
     </dialog>
+
+    <dialog
+      id="strategy-library-dialog"
+      ref="strategyLibraryDialog"
+      class="strategy-modal"
+      aria-labelledby="strategy-library-title"
+      @close="isStrategyLibraryOpen = false"
+      @click.self="closeStrategyLibrary"
+    >
+      <div class="strategy-modal-heading">
+        <div>
+          <p class="eyebrow">WORKSPACE</p>
+          <h2 id="strategy-library-title">Saved strategies</h2>
+        </div>
+        <UButton
+          class="subtle-icon-button"
+          type="button"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          aria-label="Close saved strategies"
+          @click="closeStrategyLibrary"
+        ><component :is="lucideIcons.x" :size="15" aria-hidden="true" /></UButton>
+      </div>
+      <div class="strategy-library-content">
+        <p v-if="strategiesError" class="modal-error" role="alert">{{ strategiesError }}</p>
+        <p v-if="strategiesLoading" class="modal-empty" role="status">Loading strategies…</p>
+        <p
+          v-else-if="savedStrategies.length === 0 && !strategiesError"
+          class="modal-empty"
+        >No saved strategies yet.</p>
+        <button
+          v-for="strategy in savedStrategies"
+          :key="strategy.id"
+          class="saved-strategy-item"
+          type="button"
+          :disabled="strategiesLoading"
+          @click="openSavedStrategy(strategy.id)"
+        >
+          <span class="saved-strategy-copy">
+            <strong>{{ strategy.name }}</strong>
+            <small>Updated {{ new Date(strategy.updatedAt).toLocaleString() }}</small>
+          </span>
+          <span class="saved-strategy-revision">r{{ strategy.revision }}</span>
+        </button>
+        <UButton
+          class="refresh-strategies-button"
+          type="button"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          :disabled="strategiesLoading"
+          @click="refreshSavedStrategies"
+        >Refresh list</UButton>
+      </div>
+    </dialog>
+
+    <dialog
+      id="strategy-name-dialog"
+      ref="namePromptDialog"
+      class="strategy-modal strategy-name-modal"
+      aria-labelledby="strategy-name-title"
+      @close="closeNamePrompt"
+    >
+      <form class="strategy-name-form" @submit.prevent="createDraftStrategy">
+        <div class="strategy-modal-heading">
+          <div>
+            <p class="eyebrow">SAVE STRATEGY</p>
+            <h2 id="strategy-name-title">Name your strategy</h2>
+          </div>
+          <UButton
+            class="subtle-icon-button"
+            type="button"
+            color="neutral"
+            variant="ghost"
+            size="xs"
+            aria-label="Close name prompt"
+            :disabled="isCreatingStrategy"
+            @click="cancelNamePrompt"
+          ><component :is="lucideIcons.x" :size="15" aria-hidden="true" /></UButton>
+        </div>
+        <div class="strategy-library-content">
+          <label class="field-label" for="first-strategy-name">Strategy name</label>
+          <input
+            id="first-strategy-name"
+            v-model="pendingStrategyName"
+            class="text-input"
+            maxlength="120"
+            autocomplete="off"
+            autofocus
+            required
+          />
+          <p v-if="saveError" class="modal-error" role="alert">{{ saveError }}</p>
+          <div class="strategy-modal-actions">
+            <UButton
+              type="button"
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              :disabled="isCreatingStrategy"
+              @click="cancelNamePrompt"
+            >Not now</UButton>
+            <UButton
+              type="submit"
+              color="neutral"
+              variant="solid"
+              size="xs"
+              :disabled="isCreatingStrategy || !pendingStrategyName.trim()"
+            >{{ isCreatingStrategy ? 'Saving…' : 'Save strategy' }}</UButton>
+          </div>
+        </div>
+      </form>
+    </dialog>
   </div>
 </template>
 
 <style scoped>
 .strategy-app {
+  position: relative;
   --fib-8: 8px;
   --fib-13: 13px;
   --fib-21: 21px;
@@ -512,6 +1033,7 @@ function toggleView() {
   line-height: var(--text-small--line-height);
 }
 
+.workspace-loading { position: absolute; z-index: 20; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--app-background) 86%, transparent); color: var(--ui-text-toned); font-size: var(--text-small); }
 .topbar {
   grid-column: 1 / -1;
   display: flex;
@@ -545,6 +1067,12 @@ function toggleView() {
 .topbar-actions { display: flex; align-items: center; gap: var(--fib-8); margin-left: auto; }
 .saved-state { display: flex; align-items: center; gap: 7px; color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); white-space: nowrap; }
 .saved-dot, .status-light { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.save-state-saving .saved-dot { background: var(--ui-color-warning-500); }
+.save-state-unsaved .saved-dot, .save-state-error .saved-dot { background: var(--ui-error); }
+.save-error-detail { overflow: hidden; max-width: 190px; color: var(--ui-error); font-size: var(--text-chart-legend); text-overflow: ellipsis; white-space: nowrap; }
+.save-name-button, .library-button { min-height: 27px; padding: 3px 6px; color: var(--ui-text-toned); font-size: var(--text-chart-legend); }
+.library-button { display: flex; align-items: center; gap: 4px; }
+.save-name-button:hover, .library-button:hover { background: var(--surface-raised); color: var(--ui-text-highlighted); }
 .run-button { border: 0; cursor: pointer; font-family: inherit; }
 .run-button:disabled { opacity: .65; cursor: wait; }
 .run-button { display: flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 6px; background: var(--accent); color: var(--ui-text-inverted); font-size: var(--text-chart-legend); line-height: var(--text-chart-legend--line-height); font-weight: 680; }
@@ -634,6 +1162,24 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 .strategy-settings-heading h2 { font-size: var(--text-small); }
 .strategy-settings-dialog .strategy-summary { margin: 18px 20px; }
 .strategy-settings-dialog .settings-section { padding: 0 20px 22px; }
+.strategy-modal { width: min(460px, calc(100vw - 32px)); max-width: unset; max-height: min(620px, calc(100vh - 40px)); margin: auto; padding: 0; overflow: auto; border: 1px solid var(--ui-border-accented); border-radius: 10px; background: var(--surface-raised); color: var(--ui-text); box-shadow: 0 24px 80px color-mix(in srgb, var(--app-background) 82%, transparent); }
+.strategy-modal::backdrop { background: color-mix(in srgb, var(--app-background) 82%, transparent); backdrop-filter: blur(3px); }
+.strategy-modal-heading { display: flex; align-items: center; justify-content: space-between; padding: 20px 20px 16px; border-bottom: 1px solid var(--ui-border-muted); }
+.strategy-modal-heading h2 { font-size: var(--text-small); }
+.strategy-library-content { padding: 16px 20px 20px; }
+.modal-empty, .modal-error { margin: 0 0 12px; color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); }
+.modal-error { color: var(--ui-error); }
+.saved-strategy-item { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 7px; padding: 11px 12px; border: 1px solid var(--ui-border-muted); border-radius: 6px; background: var(--workspace-background); color: var(--ui-text); text-align: left; cursor: pointer; }
+.saved-strategy-item:hover:not(:disabled) { border-color: var(--ui-border-inverted); background: var(--surface-overlay); }
+.saved-strategy-item:disabled { opacity: .6; cursor: wait; }
+.saved-strategy-copy { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.saved-strategy-copy strong { overflow: hidden; color: var(--ui-text-highlighted); font-size: var(--text-chart-legend); font-weight: 580; text-overflow: ellipsis; white-space: nowrap; }
+.saved-strategy-copy small, .saved-strategy-revision { color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); }
+.refresh-strategies-button { margin-top: 6px; color: var(--ui-text-toned); }
+.strategy-name-form { padding: 0; }
+.strategy-name-form .field-label { margin-bottom: 7px; }
+.strategy-name-form .text-input { margin-bottom: 12px; }
+.strategy-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
 :deep(.vue-flow__minimap) { right: 2px; bottom: 2px; overflow: hidden; border: 1px solid var(--ui-border-accented); border-radius: 6px; background: var(--surface-raised); }
 :deep(.vue-flow__minimap-mask) { fill: color-mix(in srgb, var(--app-background) 72%, transparent); }
@@ -672,6 +1218,7 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
   .breadcrumb { flex: 1; gap: 7px; padding-left: 10px; }
   .mobile-view-toggle { display: grid; width: 26px; height: 26px; flex: 0 0 auto; place-items: center; padding: 0; }
   .topbar-actions { gap: 0; }
+  .library-button span { display: none; }
   .indicator-embed { grid-column: 1; }
   .canvas-hint, :deep(.vue-flow__minimap) { display: none; }
 }

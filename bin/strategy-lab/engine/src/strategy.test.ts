@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { definition as rsi30mConfirmedBy1h } from "../Strategy/rsi-30m-confirmed-by-1h.ts";
 import {
   evaluateStrategy,
   outputSnapshot,
@@ -10,9 +9,34 @@ import {
 import type {
   Candle,
   IndicatorOutput,
+  StrategyRuleDefinition,
   Timeframe,
   TimeframeSnapshot,
 } from "./types.ts";
+
+const rsi30mConfirmedBy1h: StrategyRuleDefinition = {
+  id: "rsi-30m-confirmed-by-1h",
+  version: "1.0.0",
+  evaluateOn: ["30m"],
+  run({ timeframes }) {
+    const snapshot30m = timeframes.get("30m");
+    if (!snapshot30m?.isNewCandle) return undefined;
+    const rsi30m = snapshot30m.indicators.get("rsi");
+    const current30m = rsi30m?.current?.rsi;
+    const previous30m = rsi30m?.previous?.rsi;
+    const rsi1h = timeframes.get("1h")?.indicators.get("rsi")?.current?.rsi;
+    if (
+      typeof current30m !== "number" ||
+      typeof previous30m !== "number" ||
+      typeof rsi1h !== "number"
+    ) {
+      return undefined;
+    }
+    if (previous30m < 30 && current30m >= 30 && rsi1h > 50) return "BUY";
+    if (previous30m > 70 && current30m <= 70 && rsi1h < 50) return "SELL";
+    return undefined;
+  },
+};
 
 function bars(timeframe: Timeframe, times: number[]): Candle[] {
   return times.map((time, index) => ({
@@ -190,7 +214,7 @@ describe("causal output availability", () => {
         id: "rsi-30m-confirmed-by-1h",
         version: "1.0.0",
       },
-    });
+    }, rsi30mConfirmedBy1h);
     expect(await evaluateStrategy(candles, indicators, strategy)).toEqual([
       { index: 59, ruleId: "rsi-30m-confirmed-by-1h", value: "BUY" },
     ]);
@@ -223,7 +247,7 @@ describe("causal output availability", () => {
     expect(calls).toEqual(["close:29", "close:59"]);
   });
 
-  test("loads only the configured strategy", async () => {
+  test("prepares only the configured injected strategy", async () => {
     const defaultStrategy = await prepareStrategy({});
     expect(strategyIdentity(defaultStrategy)).toEqual([]);
 
@@ -232,7 +256,7 @@ describe("causal output availability", () => {
         id: "rsi-30m-confirmed-by-1h",
         version: "1.0.0",
       },
-    });
+    }, rsi30mConfirmedBy1h);
     expect(strategyIdentity(configuredStrategy)).toEqual([
       {
         id: "rsi-30m-confirmed-by-1h",

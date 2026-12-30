@@ -9,4 +9,5 @@ open-charts
 __pycache__
 bin/indicator-lab/user/.env
 bin/indicators/.env
+bin/strategy-lab/strategies/.env
 .secret
