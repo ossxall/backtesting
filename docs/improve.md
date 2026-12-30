@@ -180,10 +180,11 @@ los indicadores.
 
 ## Compatibilidad de timeframes
 
-La UI y el engine deben compartir la misma lista de timeframes soportados. Como
-primera etapa, limitar la selección de UI a `1m`, `30m` y `1h`. Agregar otros
-timeframes requiere implementar y probar su resampling y disponibilidad de
-candles en el engine antes de mostrarlos como opciones.
+El engine debe soportar los timeframes comunes ofrecidos por la UI:
+`1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`, `12h`, `1d`,
+`3d` y `1w`. La UI y el engine deben compartir exactamente esta lista. Cada
+timeframe debe tener su resampling y disponibilidad de candles implementados y
+probados en el engine antes de mostrarse como opción en la UI.
 
 Las estrategias deben consultar indicadores con los mismos IDs UUID recibidos
 en el config. No deben depender de nombres de archivo locales como `rsi`.
