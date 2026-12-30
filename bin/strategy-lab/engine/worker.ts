@@ -215,7 +215,7 @@ async function main(): Promise<void> {
     }));
   // Candles are reproducible from the mounted dataset and are rebuilt by the
   // trusted API before persistence, keeping the artifact bounded for large sets.
-  const { candles: _candles, ...artifact } = result;
+  const { candles: _candles, datasetPath: _datasetPath, ...artifact } = result;
   const serialized = await runWorkerPhase("serialize_artifact", () => {
     const value = JSON.stringify(artifact);
     if (!value || Buffer.byteLength(value) > MAX_JOB_RESULT_EXPANDED_BYTES) {
