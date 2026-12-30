@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/vue'
 import DraggableModal from './DraggableModal.vue'
 import {
@@ -24,6 +24,8 @@ const catalogSearch = ref('')
 const selectedCatalogIndicatorId = ref('')
 const targetTimeframe = ref('')
 const indicatorCatalog = ref<PublishedIndicator[]>([])
+const indicatorCatalogTrigger = ref<HTMLElement | null>(null)
+let catalogOpenFrame: number | null = null
 const indicators = computed(() => props.data.indicators ?? [])
 const timeframes = computed({
   get: () => props.data.timeframes ?? [],
@@ -78,12 +80,42 @@ const nodeSubtitle = computed(() =>
 )
 
 function openIndicatorCatalog(timeframe: string) {
+  const activeElement = document.activeElement
+  const trigger = activeElement instanceof HTMLElement && activeElement !== document.body
+    ? activeElement
+    : null
+  indicatorCatalogTrigger.value = trigger
+  trigger?.blur()
+
   targetTimeframe.value = timeframe
   selectedCatalogIndicatorId.value = ''
   catalogSearch.value = ''
   catalogError.value = ''
-  isIndicatorCatalogOpen.value = true
+
+  if (catalogOpenFrame !== null) cancelAnimationFrame(catalogOpenFrame)
+  catalogOpenFrame = requestAnimationFrame(() => {
+    catalogOpenFrame = null
+    if (trigger && document.activeElement === trigger) trigger.blur()
+    isIndicatorCatalogOpen.value = true
+  })
+
   void loadIndicatorCatalog()
+}
+
+function restoreIndicatorCatalogFocus() {
+  const trigger = indicatorCatalogTrigger.value
+  indicatorCatalogTrigger.value = null
+  if (!trigger) return
+
+  // Wait until UModal removes aria-hidden from Vue Flow before restoring focus.
+  requestAnimationFrame(() => {
+    if (
+      trigger.isConnected &&
+      !trigger.closest('[aria-hidden="true"], [inert], [hidden]')
+    ) {
+      trigger.focus()
+    }
+  })
 }
 
 async function loadIndicatorCatalog() {
@@ -152,6 +184,10 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
     target.setSelectionRange(start + indent.length, start + indent.length)
   })
 }
+
+onBeforeUnmount(() => {
+  if (catalogOpenFrame !== null) cancelAnimationFrame(catalogOpenFrame)
+})
 
 </script>
 
@@ -240,6 +276,7 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
       <UModal
         v-if="data.blockId === 'indicators'"
         v-model:open="isIndicatorCatalogOpen"
+        @after:leave="restoreIndicatorCatalogFocus"
         title="Indicator catalog"
         :description="`Choose a published indicator to add to ${targetTimeframe}.`"
         :ui="{
