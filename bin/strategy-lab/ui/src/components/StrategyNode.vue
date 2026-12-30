@@ -367,9 +367,11 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
         <p v-else class="indicator-empty">No timeframes added yet.</p>
       </div>
       <div v-if="data.blockId === 'strategy'" class="strategy-code-container nodrag nopan">
-        <div class="strategy-code-heading">
-          <span>STRATEGY CODE</span>
-          <span>{{ strategyCodeLineCount }} {{ strategyCodeLineCount === 1 ? 'line' : 'lines' }}</span>
+        <div class="timeframe-heading">
+          <span>Strategy code</span>
+          <span class="timeframe-count">
+            {{ strategyCodeLineCount }} {{ strategyCodeLineCount === 1 ? 'line' : 'lines' }}
+          </span>
         </div>
         <p class="strategy-code-summary">
           {{ strategyCodeLineCount ? 'Code is ready to edit.' : 'No code added yet.' }}

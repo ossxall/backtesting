@@ -35,6 +35,9 @@ const {
 } = storeToRefs(datasetsStore)
 const nodeTypes = { strategy: markRaw(StrategyNode) }
 const flowInstance = ref<VueFlowInstance<StrategyFlowNode> | null>(null)
+const activeView = ref<'strategy' | 'indicator'>('strategy')
+const indicatorLabOpened = ref(false)
+const indicatorLabUrl = 'http://indicator.localhost'
 const fitViewOptions = {
   padding: { left: '1%', right: '1%', top: '2%', bottom: '2%' },
 } as const
@@ -130,6 +133,20 @@ function zoomOut() {
 function fitView() {
   void flowInstance.value?.fitView(fitViewOptions)
 }
+
+function openIndicatorLab() {
+  indicatorLabOpened.value = true
+  activeView.value = 'indicator'
+}
+
+function toggleView() {
+  if (activeView.value === 'indicator') {
+    activeView.value = 'strategy'
+    return
+  }
+
+  openIndicatorLab()
+}
 </script>
 
 <template>
@@ -141,35 +158,79 @@ function fitView() {
 
       <div class="topbar-divider"></div>
       <div class="breadcrumb">
-        <span>Workspace</span>
-        <span class="breadcrumb-slash">/</span>
-        <strong>{{ strategyName }}</strong>
+        <template v-if="activeView === 'strategy'">
+          <span>Workspace</span>
+          <span class="breadcrumb-slash">/</span>
+          <strong>{{ strategyName }}</strong>
+          <UButton
+            class="strategy-settings-button"
+            type="button"
+            color="neutral"
+            variant="ghost"
+            size="xs"
+            aria-label="Open strategy settings"
+            aria-haspopup="dialog"
+            aria-controls="strategy-settings-dialog"
+            :aria-expanded="isStrategySettingsOpen"
+            @click="isStrategySettingsOpen = true"
+          >
+            <component :is="lucideIcons.settings" :size="15" aria-hidden="true" />
+          </UButton>
+          <span class="draft-pill">DRAFT</span>
+        </template>
+        <strong v-else>Indicator Lab</strong>
         <UButton
-          class="strategy-settings-button"
+          class="mobile-view-toggle"
           type="button"
           color="neutral"
           variant="ghost"
           size="xs"
-          aria-label="Open strategy settings"
-          aria-haspopup="dialog"
-          aria-controls="strategy-settings-dialog"
-          :aria-expanded="isStrategySettingsOpen"
-          @click="isStrategySettingsOpen = true"
+          :aria-label="activeView === 'indicator' ? 'Return to Strategy Builder' : 'Open Indicator Lab'"
+          :title="activeView === 'indicator' ? 'Strategy builder' : 'Indicator Lab'"
+          @click="toggleView"
         >
-          <component :is="lucideIcons.settings" :size="15" aria-hidden="true" />
+          <component
+            :is="activeView === 'indicator' ? lucideIcons.workflow : lucideIcons.code"
+            :size="15"
+            aria-hidden="true"
+          />
         </UButton>
-        <span class="draft-pill">DRAFT</span>
       </div>
 
-      <div class="topbar-actions">
+      <div v-if="activeView === 'strategy'" class="topbar-actions">
         <span class="saved-state"><span class="saved-dot"></span> All changes saved</span>
         <UButton class="run-button" type="button" color="neutral" variant="solid" size="xs"><component :is="lucideIcons.play" :size="11" aria-hidden="true" /> Run backtest</UButton>
       </div>
     </header>
 
     <nav class="activity-rail" aria-label="Main navigation">
-      <UButton class="rail-button active" type="button" color="neutral" variant="ghost" size="xs" aria-label="Strategy builder">
+      <UButton
+        class="rail-button"
+        :class="{ active: activeView === 'strategy' }"
+        type="button"
+        color="neutral"
+        variant="ghost"
+        size="xs"
+        aria-label="Strategy builder"
+        title="Strategy builder"
+        :aria-current="activeView === 'strategy' ? 'page' : undefined"
+        @click="activeView = 'strategy'"
+      >
         <component :is="lucideIcons.workflow" :size="17" aria-hidden="true" />
+      </UButton>
+      <UButton
+        class="rail-button"
+        :class="{ active: activeView === 'indicator' }"
+        type="button"
+        color="neutral"
+        variant="ghost"
+        size="xs"
+        aria-label="Indicator Lab"
+        title="Indicator Lab"
+        :aria-current="activeView === 'indicator' ? 'page' : undefined"
+        @click="openIndicatorLab"
+      >
+        <component :is="lucideIcons.code" :size="17" aria-hidden="true" />
       </UButton>
       <UButton class="rail-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Strategies">
         <component :is="lucideIcons.list" :size="17" aria-hidden="true" />
@@ -186,7 +247,7 @@ function fitView() {
       </UButton>
     </nav>
 
-    <main class="workspace">
+    <main v-if="activeView === 'strategy'" class="workspace">
       <div class="canvas-toolbar">
         <div class="canvas-title">
           <span class="canvas-indicator"></span>
@@ -247,7 +308,20 @@ function fitView() {
       </footer>
     </main>
 
-    <aside class="inspector">
+    <section
+      v-if="indicatorLabOpened"
+      v-show="activeView === 'indicator'"
+      class="indicator-embed"
+      aria-label="Indicator Lab"
+    >
+      <iframe
+        :src="indicatorLabUrl"
+        title="Indicator Lab workspace"
+        loading="lazy"
+      ></iframe>
+    </section>
+
+    <aside v-if="activeView === 'strategy'" class="inspector">
       <template v-if="selectedNode">
         <div class="inspector-heading">
           <div>
@@ -393,6 +467,7 @@ function fitView() {
 .topbar-divider { width: 1px; height: 24px; background: var(--border-subtle); }
 .breadcrumb { display: flex; align-items: center; gap: 10px; min-width: 0; padding-left: 23px; color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); line-height: var(--text-chart-legend--line-height); }
 .breadcrumb strong { overflow: hidden; color: var(--ui-text); font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-view-toggle { display: none; }
 .strategy-settings-button { display: grid; width: 24px; height: 24px; flex: 0 0 auto; place-items: center; padding: 0; border: 1px solid var(--ui-border-accented); border-radius: 5px; background: transparent; color: var(--ui-text-toned); cursor: pointer; }
 .strategy-settings-button:hover { border-color: var(--ui-border-inverted); background: var(--surface-overlay); color: var(--ui-text-highlighted); }
 .strategy-settings-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -421,6 +496,8 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 .subtle-icon-button { display: grid; width: 25px; height: 25px; min-height: 25px; place-items: center; padding: 0; border: 1px solid var(--ui-border-muted); border-radius: 5px; background: transparent; color: var(--ui-text-dimmed); cursor: pointer; }
 
 .workspace { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--app-background); }
+.indicator-embed { grid-row: 2; grid-column: 2 / -1; min-width: 0; min-height: 0; overflow: hidden; background: var(--app-background); }
+.indicator-embed iframe { display: block; width: 100%; height: 100%; border: 0; }
 .canvas-toolbar { display: flex; height: var(--fib-34); flex: 0 0 auto; align-items: center; justify-content: space-between; padding: 0 var(--fib-13); border-bottom: 1px solid var(--ui-border-muted); background: var(--workspace-background); }
 .canvas-title { display: flex; align-items: center; gap: 8px; color: var(--ui-text-toned); font-size: var(--text-chart-legend); font-weight: 700; letter-spacing: .85px; }
 .canvas-indicator { width: 6px; height: 6px; border: 1px solid var(--accent); border-radius: 2px; transform: rotate(45deg); }
@@ -522,7 +599,9 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
   .topbar { padding: 0 12px; }
   .brand { width: auto; }
   .breadcrumb { flex: 1; gap: 7px; padding-left: 10px; }
+  .mobile-view-toggle { display: grid; width: 26px; height: 26px; flex: 0 0 auto; place-items: center; padding: 0; }
   .topbar-actions { gap: 0; }
+  .indicator-embed { grid-column: 1; }
   .canvas-hint, :deep(.vue-flow__minimap) { display: none; }
 }
 </style>
