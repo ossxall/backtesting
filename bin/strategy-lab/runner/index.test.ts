@@ -1,5 +1,32 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { WorkerProgressParser } from "./index.ts";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatasetUnavailableError, prepareDatasetPath, WorkerProgressParser } from "./index.ts";
+
+describe("runner dataset catalog", () => {
+  test("classifies a missing parquet dataset as permanently unavailable", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "strategy-runner-dataset-"));
+    try {
+      await expect(prepareDatasetPath(directory, "market-data")).rejects.toBeInstanceOf(
+        DatasetUnavailableError,
+      );
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("resolves an available parquet dataset", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "strategy-runner-dataset-"));
+    try {
+      const datasetPath = join(directory, "market-data.parquet");
+      await writeFile(datasetPath, "fixture");
+      await expect(prepareDatasetPath(directory, "market-data")).resolves.toBe(datasetPath);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("worker progress logging", () => {
   const spies: Array<{ mockRestore: () => void }> = [];

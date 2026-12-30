@@ -60,6 +60,13 @@ const WORKER_ERROR_TYPES = new Set([
 type LogLevel = "info" | "warn" | "error";
 type LogFields = Record<string, string | number | boolean | null | undefined>;
 
+export class DatasetUnavailableError extends Error {
+  constructor(readonly dataset: string) {
+    super(`Dataset '${dataset}' is not available in the runner dataset directory.`);
+    this.name = "DatasetUnavailableError";
+  }
+}
+
 function log(level: LogLevel, event: string, fields: LogFields = {}): void {
   console[level](JSON.stringify({
     timestamp: new Date().toISOString(),
@@ -387,15 +394,28 @@ async function postInternal(
   });
 }
 
-async function prepareDatasetPath(datasetDirectory: string, dataset: string): Promise<string> {
+function isErrorCode(error: unknown, code: string): boolean {
+  return error instanceof Error && (error as NodeJS.ErrnoException).code === code;
+}
+
+export async function prepareDatasetPath(datasetDirectory: string, dataset: string): Promise<string> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(dataset)) {
     throw new TypeError("Invalid dataset identifier.");
   }
-  const root = await realpath(datasetDirectory);
+  const root = await realpath(datasetDirectory).catch((error: unknown) => {
+    if (isErrorCode(error, "ENOENT")) throw new DatasetUnavailableError(dataset);
+    throw error;
+  });
   const candidate = join(root, `${dataset}.parquet`);
-  const stat = await lstat(candidate);
+  const stat = await lstat(candidate).catch((error: unknown) => {
+    if (isErrorCode(error, "ENOENT")) throw new DatasetUnavailableError(dataset);
+    throw error;
+  });
   if (!stat.isFile() || stat.isSymbolicLink()) throw new TypeError("Dataset must be a regular file.");
-  const actual = await realpath(candidate);
+  const actual = await realpath(candidate).catch((error: unknown) => {
+    if (isErrorCode(error, "ENOENT")) throw new DatasetUnavailableError(dataset);
+    throw error;
+  });
   if (basename(actual) !== `${dataset}.parquet` || resolve(actual) !== resolve(candidate)) {
     throw new TypeError("Dataset path escapes the configured catalog.");
   }
@@ -694,7 +714,13 @@ export function createRunner(options: RunnerOptions = {}) {
       const publicError = error instanceof RangeError || error instanceof TypeError
         ? safeText(error.message, 300)
         : "Isolated worker failed.";
-      if (error instanceof RangeError || error instanceof TypeError) {
+      if (error instanceof DatasetUnavailableError) {
+        await failMessage(message, jobId, error.message, deliveryCount, {
+          failureReason: "dataset_unavailable",
+          dataset: error.dataset,
+          ...errorFields(error),
+        });
+      } else if (error instanceof RangeError || error instanceof TypeError) {
         await failMessage(message, jobId, publicError, deliveryCount, {
           failureReason: "invalid_or_oversized_job",
           ...errorFields(error),
