@@ -426,7 +426,8 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
           :class="{
             'node-status--configured':
               (data.blockId === 'dataset' && !!data.datasetId) ||
-              (data.blockId === 'timeframe' && (data.timeframes?.length ?? 0) > 0),
+              (data.blockId === 'timeframe' && (data.timeframes?.length ?? 0) > 0) ||
+              (data.blockId === 'strategy' && strategyCode.trim().length > 0),
           }"
         ></span>
         <span>{{ data.tag }}</span>
