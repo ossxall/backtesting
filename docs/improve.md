@@ -263,3 +263,79 @@ confiables, mover el runner a un VPS separado.
   el sistema. Medir tiempos y consumo con los datasets reales antes del
   despliegue.
 - No se habilita ejecución local como fallback ante fallos de Docker/gVisor.
+
+## Guardado y autoguardado de estrategias
+
+### Objetivo
+
+Permitir que Strategy Lab persista las estrategias del usuario y las recupere
+después de cerrar o recargar la UI. Una estrategia nueva puede mostrar sus
+bloques predeterminados sin guardarse inmediatamente; al primer cambio real, la
+UI solicita un nombre y comienza el guardado automático.
+
+El alcance inicial es **single-user local**, coherente con el despliegue actual
+sin autenticación. No exponer el servicio fuera de ese entorno hasta añadir
+autenticación y autorización por usuario.
+
+### Persistencia y servicio
+
+- Crear un servicio Rust con Axum y SQLx en `bin/strategy-lab/strategies/`,
+  siguiendo el patrón del servicio `bin/indicator-lab/user/`.
+- Usar el PostgreSQL ya levantado por `docker-compose.infra.yaml`, en la base
+  existente `backtest`. Crear el esquema independiente `strategy_lab` y un rol
+  de aplicación con permisos limitados. No crear otra base de datos ni es
+  necesario modificar `docker-compose.infra.yaml`.
+- Añadir migraciones para una tabla de estrategias con UUID, nombre, documento
+  JSON versionado, revisión y marcas de tiempo. El documento debe incluir los
+  nodos, conexiones y capital inicial; no guardar estado transitorio de la UI,
+  como la selección o el zoom del canvas.
+- Exponer endpoints JSON para health, crear, listar, obtener, actualizar y
+  borrar estrategias bajo `/api/strategy-lab/strategies`.
+- Validar y normalizar los nombres y limitar el tamaño y la estructura de los
+  documentos. Las actualizaciones deben aceptar `expectedRevision` y devolver
+  `409 Conflict` si la revisión ya cambió.
+- Añadir `Cargo.toml`, `src/`, `migrations/`, `local.sh`, `.env.example` y
+  `README.md` en el nuevo servicio, incluyendo bootstrap de esquema/rol,
+  configuración y arranque local.
+
+### Gateway y despliegue
+
+- Ejecutar el servicio en loopback, por ejemplo en `127.0.0.1:3004`.
+- Añadir el upstream y el enrutamiento de `/api/strategy-lab/strategies/*` en
+  `bin/gateway/nginx/gateway.conf`,
+  `bin/gateway/nginx/gateway-production.conf` y
+  `bin/gateway/nginx/api-locations.conf`.
+- Actualizar `bin/gateway/README.md` con la ruta y el puerto.
+- Si se incluye en el despliegue de producción del VPS, añadir una unidad
+  `systemd` para el servicio.
+
+### Integración de Strategy Lab
+
+- Añadir `bin/strategy-lab/ui/src/services/strategies.ts` para consumir la API.
+- Actualizar `stores/strategy.ts` y `App.vue` para conservar el ID y la revisión
+  de la estrategia persistida, solicitar un nombre al primer cambio real y
+  realizar actualizaciones con debounce.
+- No tratar la carga de bloques predeterminados, la selección, el zoom o el
+  desplazamiento del canvas como cambios que deban crear una estrategia. Si el
+  layout del canvas se decide persistir, mover bloques sí debe marcarla como
+  modificada.
+- Serializar las escrituras y aplicar `expectedRevision` para evitar que una
+  respuesta tardía o una pestaña concurrente sobrescriba silenciosamente cambios.
+- Reemplazar el estado fijo “All changes saved” por estados reales de guardado,
+  error y reintento.
+- Añadir una forma de listar y volver a abrir las estrategias guardadas; guardar
+  sin poder recuperar después las estrategias no completa el flujo de usuario.
+
+### Pruebas y orden de implementación
+
+1. Implementar el servicio, bootstrap, esquema `strategy_lab`, migraciones y
+   pruebas de health y CRUD.
+2. Cubrir validación de nombres/documentos, límites de tamaño, estrategia
+   inexistente y conflictos de revisión.
+3. Añadir la ruta de Nginx y documentar el arranque del servicio contra el
+   PostgreSQL existente.
+4. Integrar creación al primer cambio, autoguardado, estados de UI y reapertura
+   de estrategias.
+5. Probar que la inicialización de defaults no provoca guardado, que una edición
+   sí solicita el nombre, que los errores no se presentan como guardado exitoso
+   y que la estrategia se recupera tras recargar la UI.
