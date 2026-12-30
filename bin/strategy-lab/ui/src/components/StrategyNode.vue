@@ -15,7 +15,6 @@ type StrategyNode = Node<StrategyData, 'strategy'>
 const props = defineProps<NodeProps<StrategyNode>>()
 const strategyStore = useStrategyStore()
 const datasetsStore = useDatasetsStore()
-const selectedTimeframe = ref('')
 const isIndicatorCatalogOpen = ref(false)
 const isStrategyEditorOpen = ref(false)
 const isCatalogLoading = ref(false)
@@ -25,7 +24,18 @@ const selectedCatalogIndicatorId = ref('')
 const targetTimeframe = ref('')
 const indicatorCatalog = ref<PublishedIndicator[]>([])
 const indicators = computed(() => props.data.indicators ?? [])
-const timeframes = computed(() => props.data.timeframes ?? [])
+const timeframes = computed({
+  get: () => props.data.timeframes ?? [],
+  set: (selectedTimeframes: string[]) => {
+    const currentTimeframes = props.data.timeframes ?? []
+    currentTimeframes
+      .filter((timeframe) => !selectedTimeframes.includes(timeframe))
+      .forEach((timeframe) => strategyStore.removeTimeframe(props.id, timeframe))
+    selectedTimeframes
+      .filter((timeframe) => !currentTimeframes.includes(timeframe))
+      .forEach((timeframe) => strategyStore.addTimeframe(props.id, timeframe))
+  },
+})
 const selectedTimeframes = computed(() => {
   const timeframeNode = strategyStore.nodes.find((node) => node.data.blockId === 'timeframe')
   return timeframeNode?.data.timeframes ?? []
@@ -47,9 +57,6 @@ const filteredCatalog = computed(() => {
     `${indicator.name} ${indicator.description}`.toLocaleLowerCase().includes(query),
   )
 })
-const availableTimeframes = computed(() =>
-  timeframeOptions.filter((timeframe) => !timeframes.value.includes(timeframe)),
-)
 const datasetMetadata = computed(() => {
   const datasetId = props.data.datasetId
   return datasetId ? datasetsStore.datasetMetadata[datasetId] : undefined
@@ -115,12 +122,6 @@ function addSelectedIndicator() {
 
 function removeIndicator(indicatorId: string) {
   strategyStore.removeIndicator(props.id, indicatorId)
-}
-
-function addTimeframe() {
-  if (strategyStore.addTimeframe(props.id, selectedTimeframe.value)) {
-    selectedTimeframe.value = ''
-  }
 }
 
 function removeTimeframe(timeframe: string) {
@@ -324,31 +325,16 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
         </template>
       </UModal>
       <div v-if="data.blockId === 'timeframe'" class="timeframe-container nodrag nopan">
-        <div class="indicator-add">
-          <select
-            v-model="selectedTimeframe"
-            class="indicator-select nodrag nopan"
-            aria-label="Select a timeframe to add"
-            @pointerdown.stop
-            @click.stop
-          >
-            <option value="">Choose a timeframe</option>
-            <option v-for="timeframe in availableTimeframes" :key="timeframe" :value="timeframe">
-              {{ timeframe }}
-            </option>
-          </select>
-          <UButton
-            class="indicator-add-button nodrag nopan"
-            type="button"
-            color="neutral"
-            variant="ghost"
-            size="xs"
-            :disabled="!selectedTimeframe"
-            aria-label="Add timeframe"
-            @pointerdown.stop
-            @click.stop="addTimeframe"
-          ><component :is="lucideIcons.plus" :size="14" aria-hidden="true" /></UButton>
-        </div>
+        <USelect
+          v-model="timeframes"
+          class="timeframe-select nodrag nopan"
+          :items="timeframeOptions"
+          multiple
+          placeholder="Choose timeframes"
+          aria-label="Select timeframes"
+          @pointerdown.stop
+          @click.stop
+        />
         <div class="timeframe-heading">
           <span>Active timeframes</span>
           <span class="timeframe-count">{{ timeframes.length }}</span>
@@ -519,12 +505,7 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
 .timeframe-row-icon svg { display: block; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
 .timeframe-row strong { flex: 1; color: #d7d9dc; font-size: 9px; font-weight: 560; }
 .indicator-empty { margin: 0 0 8px; color: #777b82; font-size: 8px; line-height: 1.45; }
-.indicator-add { display: flex; gap: 5px; margin-top: 8px; }
-.indicator-select { min-width: 0; height: 25px; flex: 1; padding: 0 5px; border: 1px solid #34383e; border-radius: 4px; background: #17191c; color: #bfc2c7; font: inherit; font-size: 8px; }
-.indicator-select option { background: #17191c; color: #d7d9dc; }
-.indicator-add-button { display: grid; width: 25px; height: 25px; min-height: 25px; flex: 0 0 auto; place-items: center; padding: 0; border: 1px solid #42464d; border-radius: 4px; background: #292c30; color: #d7d9dc; cursor: pointer; }
-.indicator-add-button:hover:not(:disabled) { background: #383c42; }
-.indicator-add-button:disabled { opacity: .45; cursor: not-allowed; }
+.timeframe-select { width: 100%; }
 .indicator-catalog-body { display: flex; flex-direction: column; gap: 12px; }
 .indicator-catalog-search { width: 100%; }
 .indicator-catalog-list { display: flex; max-height: min(52vh, 480px); flex-direction: column; gap: 7px; overflow-y: auto; padding: 1px 3px 1px 1px; }
