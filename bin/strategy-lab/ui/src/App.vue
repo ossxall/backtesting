@@ -245,7 +245,7 @@ function toggleView() {
           @click="toggleView"
         >
           <component
-            :is="activeView === 'strategy' ? lucideIcons.code : lucideIcons.workflow"
+            :is="activeView === 'strategy' ? lucideIcons.chart : lucideIcons.workflow"
             :size="15"
             aria-hidden="true"
           />
@@ -302,10 +302,7 @@ function toggleView() {
         :aria-current="activeView === 'indicator' ? 'page' : undefined"
         @click="openIndicatorLab"
       >
-        <component :is="lucideIcons.code" :size="17" aria-hidden="true" />
-      </UButton>
-      <UButton class="rail-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Strategies">
-        <component :is="lucideIcons.list" :size="17" aria-hidden="true" />
+        <component :is="lucideIcons.chart" :size="17" aria-hidden="true" />
       </UButton>
       <div class="rail-spacer"></div>
       <UButton class="rail-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Settings">
