@@ -224,7 +224,7 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
               type="button"
               color="neutral"
               variant="ghost"
-              size="xs"
+              size="md"
               :aria-label="`Browse indicator catalog for ${group.timeframe}`"
               @pointerdown.stop
               @click.stop="openIndicatorCatalog(group.timeframe)"
@@ -496,7 +496,7 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
 .indicator-timeframe-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .indicator-timeframe-label { padding: 3px 6px; border: 1px solid var(--ui-border-accented); border-radius: 4px; background: var(--ui-bg-accented); color: var(--ui-text-highlighted); font-size: var(--text-chart-legend); font-weight: 650; font-variant-numeric: tabular-nums; }
 .indicator-timeframe-count { color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); }
-.indicator-catalog-trigger { display: grid; width: 100%; height: 28px; min-height: 28px; margin-top: 8px; padding: 0; place-items: center; border: 1px dashed var(--ui-border-accented); border-radius: 5px; background: var(--surface-raised); color: var(--ui-text-toned); line-height: 1; cursor: pointer; transition: border-color .15s ease, background .15s ease, color .15s ease; }
+.indicator-catalog-trigger { display: grid; width: 100%; height: 32px; min-height: 32px; margin-top: 8px; padding: 0; place-items: center; border: 1px dashed var(--ui-border-accented); border-radius: 5px; background: var(--surface-raised); color: var(--ui-text-toned); line-height: 1; cursor: pointer; transition: border-color .15s ease, background .15s ease, color .15s ease; }
 .indicator-catalog-trigger:hover { border-color: var(--ui-border-inverted); background: var(--surface-overlay); color: var(--ui-text-highlighted); }
 .indicator-catalog-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .timeframe-heading { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 7px; color: var(--ui-text-toned); font-size: var(--text-chart-legend); font-weight: 600; }
