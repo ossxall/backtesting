@@ -391,6 +391,7 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
       <UModal
         v-if="data.blockId === 'strategy'"
         v-model:open="isStrategyEditorOpen"
+        :overlay="false"
         title="Strategy code"
         description="Write and manage the code for this strategy."
         :ui="{
