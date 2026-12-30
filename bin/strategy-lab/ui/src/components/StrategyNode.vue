@@ -476,7 +476,7 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
 .strategy-code-summary { margin: 0 0 8px; color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); }
 .strategy-code-trigger { font-size: var(--text-chart-legend); }
 .strategy-code-modal-body { display: flex; flex-direction: column; gap: 8px; }
-.strategy-code-editor { display: block; width: 100%; min-height: min(58vh, 480px); padding: 12px; border: 1px solid var(--ui-border-accented); border-radius: 5px; outline: 0; background: var(--workspace-background); color: var(--ui-text); font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: var(--text-chart-legend); line-height: 1.65; resize: vertical; tab-size: 2; }
+.strategy-code-editor { display: block; width: 100%; min-height: min(70vh, 640px); padding: 12px; border: 1px solid var(--ui-border-accented); border-radius: 5px; outline: 0; background: var(--workspace-background); color: var(--ui-text); font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: var(--text-chart-legend); line-height: 1.65; resize: vertical; tab-size: 2; }
 .strategy-code-editor::placeholder { color: var(--ui-text-dimmed); }
 .strategy-code-editor:focus { border-color: var(--ui-border-inverted); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-border-inverted) 20%, transparent); }
 .strategy-code-modal-actions { display: flex; width: 100%; justify-content: flex-end; }

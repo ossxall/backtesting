@@ -254,7 +254,7 @@ onBeforeUnmount(() => {
   top: 50%;
   left: 50%;
   display: flex;
-  width: min(896px, calc(100vw - 32px));
+  width: min(760px, calc(100vw - 32px));
   max-width: none;
   max-height: calc(100dvh - 24px);
   flex-direction: column;
