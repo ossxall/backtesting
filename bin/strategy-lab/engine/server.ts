@@ -1,7 +1,7 @@
 import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { extname, basename, join, resolve } from "node:path";
-import { runBacktest } from "./src/backtest.ts";
+import { BACKTEST_DATABASE_FILE, runBacktest } from "./src/backtest.ts";
 import {
   BacktestRequestError,
   type HttpFetch,
@@ -10,6 +10,7 @@ import {
   resolvePublishedIndicatorContracts,
 } from "./src/backtestRequest.ts";
 import type { BacktestConfig, BacktestResult } from "./src/types.ts";
+import { listPersistedBacktests } from "./src/persistence.ts";
 
 const DATASET_DIR = resolve(import.meta.dir, "dataset");
 const DATASET_CATALOG_PATH = "/api/strategy-lab/engine/datasets";
@@ -34,6 +35,7 @@ type ApiServerOptions = {
   port?: number;
   datasetDir?: string;
   indicatorsServiceUrl?: string;
+  backtestDatabasePath?: string;
   fetch?: HttpFetch;
   runBacktest?: (options: { datasetPath: string; config: BacktestConfig }) => Promise<BacktestResult>;
 };
@@ -107,6 +109,7 @@ export function createApiServer(options: ApiServerOptions = {}) {
     options.indicatorsServiceUrl ??
     process.env.INDICATORS_SERVICE_URL ??
     DEFAULT_INDICATORS_SERVICE_URL;
+  const backtestDatabasePath = options.backtestDatabasePath ?? BACKTEST_DATABASE_FILE;
 
   return Bun.serve({
     hostname: options.hostname ?? "127.0.0.1",
@@ -114,6 +117,17 @@ export function createApiServer(options: ApiServerOptions = {}) {
     async fetch(request) {
       const { pathname } = new URL(request.url);
       if (pathname === BACKTESTS_PATH) {
+        if (request.method === "GET") {
+          try {
+            return Response.json({ backtests: listPersistedBacktests(backtestDatabasePath) }, {
+              headers: { "Cache-Control": "no-store" },
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            console.error("Failed to load backtests:", message);
+            return Response.json({ error: "Failed to load backtests" }, { status: 500 });
+          }
+        }
         if (request.method !== "POST") {
           return Response.json({ error: "Method not allowed" }, { status: 405 });
         }

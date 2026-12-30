@@ -11,6 +11,7 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    BacktestsView: typeof import('./src/components/BacktestsView.vue')['default']
     DraggableModal: typeof import('./src/components/DraggableModal.vue')['default']
     StrategyNode: typeof import('./src/components/StrategyNode.vue')['default']
     UButton: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Button.vue')['default']

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createApiServer, discoverDatasets } from "../server.ts";
 import { sha256 } from "./canonical.ts";
 import type { HttpFetch } from "./backtestRequest.ts";
+import { persistBacktest } from "./persistence.ts";
 import { TIMEFRAMES, type BacktestResult } from "./types.ts";
 
 const temporaryDirectories: string[] = [];
@@ -165,6 +166,46 @@ describe("discoverDatasets", () => {
       });
       expect(receivedPath).toBe(join(datasetDir, "market-data.parquet"));
       expect(receivedConfig).toEqual({ dataset: "market-data", indicators: {} });
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("lists persisted backtests without exposing their full configuration", async () => {
+    const { root, datasetDir } = await createFixture();
+    const databasePath = join(root, "backtests.sqlite");
+    persistBacktest(databasePath, {
+      id: "c".repeat(64),
+      createdAt: "2026-03-01T12:30:00.000Z",
+      datasetPath: "/private/datasets/market-data.parquet",
+      datasetHash: "d".repeat(64),
+      config: { dataset: "market-data" },
+      candles: Object.fromEntries(TIMEFRAMES.map((timeframe) => [timeframe, []])),
+      indicators: [],
+      decisions: [],
+    });
+    const server = createApiServer({
+      port: 0,
+      datasetDir,
+      backtestDatabasePath: databasePath,
+    });
+
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${server.port}/api/strategy-lab/engine/backtests`,
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        backtests: [{
+          id: "c".repeat(64),
+          createdAt: "2026-03-01T12:30:00.000Z",
+          dataset: "market-data",
+          status: "complete",
+          candleCount: 0,
+          indicatorCount: 0,
+          decisionCount: 0,
+        }],
+      });
     } finally {
       server.stop(true);
     }

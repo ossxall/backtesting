@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { Database } from "bun:sqlite";
 import { valueAtIndex } from "./indicators.ts";
@@ -112,6 +112,71 @@ function migrateTimeframeConstraints(db: Database): void {
 
 export function openReadDatabase(path: string): Database {
   return new Database(path, { readonly: true, create: false });
+}
+
+export type PersistedBacktestSummary = {
+  id: string;
+  createdAt: string;
+  dataset: string;
+  status: "complete";
+  candleCount: number;
+  indicatorCount: number;
+  decisionCount: number;
+};
+
+export function listPersistedBacktests(path: string): PersistedBacktestSummary[] {
+  if (!existsSync(path)) return [];
+
+  const db = openReadDatabase(path);
+  try {
+    const rows = db.query(`
+      SELECT
+        backtests.id AS id,
+        backtests.created_at AS createdAt,
+        backtests.config_json AS configJson,
+        (SELECT COUNT(*) FROM candles WHERE backtest_id = backtests.id) AS candleCount,
+        (SELECT COUNT(*) FROM indicators WHERE backtest_id = backtests.id) AS indicatorCount,
+        (SELECT COUNT(*) FROM decisions WHERE backtest_id = backtests.id) AS decisionCount
+      FROM backtests
+      ORDER BY backtests.created_at DESC, backtests.id DESC
+    `).all() as Array<{
+      id: string;
+      createdAt: string;
+      configJson: string;
+      candleCount: number;
+      indicatorCount: number;
+      decisionCount: number;
+    }>;
+
+    return rows.map((row) => {
+      let dataset = "Unknown dataset";
+      try {
+        const config: unknown = JSON.parse(row.configJson);
+        if (
+          typeof config === "object" &&
+          config !== null &&
+          "dataset" in config &&
+          typeof config.dataset === "string"
+        ) {
+          dataset = config.dataset;
+        }
+      } catch {
+        // Keep malformed legacy config out of the API response.
+      }
+
+      return {
+        id: row.id,
+        createdAt: row.createdAt,
+        dataset,
+        status: "complete",
+        candleCount: Number(row.candleCount),
+        indicatorCount: Number(row.indicatorCount),
+        decisionCount: Number(row.decisionCount),
+      };
+    });
+  } finally {
+    db.close();
+  }
 }
 
 function json(value: unknown): string {

@@ -11,6 +11,7 @@ import {
 } from '@xyflow/vue'
 import type { StrategyData } from './blocks'
 import StrategyNode from './components/StrategyNode.vue'
+import BacktestsView from './components/BacktestsView.vue'
 import { lucideIcons } from './icons'
 import { buildBacktestConfig } from './services/backtestConfig'
 import { submitBacktest } from './services/backtest'
@@ -37,7 +38,7 @@ const {
 } = storeToRefs(datasetsStore)
 const nodeTypes = { strategy: markRaw(StrategyNode) }
 const flowInstance = ref<VueFlowInstance<StrategyFlowNode> | null>(null)
-const activeView = ref<'strategy' | 'indicator'>('strategy')
+const activeView = ref<'strategy' | 'indicator' | 'backtests'>('strategy')
 const indicatorLabOpened = ref(false)
 const indicatorLabUrl = 'http://indicator.localhost'
 const fitViewOptions = {
@@ -163,7 +164,7 @@ function openIndicatorLab() {
 }
 
 function toggleView() {
-  if (activeView.value === 'indicator') {
+  if (activeView.value !== 'strategy') {
     activeView.value = 'strategy'
     return
   }
@@ -201,19 +202,20 @@ function toggleView() {
           </UButton>
           <span class="draft-pill">DRAFT</span>
         </template>
-        <strong v-else>Indicator Lab</strong>
+        <strong v-else-if="activeView === 'indicator'">Indicator Lab</strong>
+        <strong v-else>Backtests</strong>
         <UButton
           class="mobile-view-toggle"
           type="button"
           color="neutral"
           variant="ghost"
           size="xs"
-          :aria-label="activeView === 'indicator' ? 'Return to Strategy Builder' : 'Open Indicator Lab'"
-          :title="activeView === 'indicator' ? 'Strategy builder' : 'Indicator Lab'"
+          :aria-label="activeView === 'strategy' ? 'Open Indicator Lab' : 'Return to Strategy Builder'"
+          :title="activeView === 'strategy' ? 'Indicator Lab' : 'Strategy builder'"
           @click="toggleView"
         >
           <component
-            :is="activeView === 'indicator' ? lucideIcons.workflow : lucideIcons.code"
+            :is="activeView === 'strategy' ? lucideIcons.code : lucideIcons.workflow"
             :size="15"
             aria-hidden="true"
           />
@@ -246,6 +248,20 @@ function toggleView() {
       </UButton>
       <UButton
         class="rail-button"
+        :class="{ active: activeView === 'backtests' }"
+        type="button"
+        color="neutral"
+        variant="ghost"
+        size="xs"
+        aria-label="Backtests"
+        title="Backtests"
+        :aria-current="activeView === 'backtests' ? 'page' : undefined"
+        @click="activeView = 'backtests'"
+      >
+        <component :is="lucideIcons.list" :size="17" aria-hidden="true" />
+      </UButton>
+      <UButton
+        class="rail-button"
         :class="{ active: activeView === 'indicator' }"
         type="button"
         color="neutral"
@@ -260,9 +276,6 @@ function toggleView() {
       </UButton>
       <UButton class="rail-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Strategies">
         <component :is="lucideIcons.list" :size="17" aria-hidden="true" />
-      </UButton>
-      <UButton class="rail-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Backtest history">
-        <component :is="lucideIcons.history" :size="17" aria-hidden="true" />
       </UButton>
       <div class="rail-spacer"></div>
       <UButton class="rail-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Settings">
@@ -334,6 +347,8 @@ function toggleView() {
         <span class="status-right">Last edited just now <span class="status-divider">·</span> v1.0</span>
       </footer>
     </main>
+
+    <BacktestsView v-else-if="activeView === 'backtests'" />
 
     <section
       v-if="indicatorLabOpened"
