@@ -55,7 +55,7 @@ export const blockLibrary: BlockDefinition[] = [
   {
     blockId: 'dataset',
     category: 'DATA',
-    eyebrow: 'DATA',
+    eyebrow: 'DATASET',
     title: 'Dataset',
     subtitle: 'OHLCV market data',
     librarySubtitle: 'Bars input',

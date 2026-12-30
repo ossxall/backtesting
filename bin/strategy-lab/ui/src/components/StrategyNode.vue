@@ -335,6 +335,7 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
           v-model="timeframes"
           class="timeframe-select w-full nodrag nopan"
           color="neutral"
+          size="lg"
           :ui="{ base: 'timeframe-select-input' }"
           :items="timeframeOptions"
           multiple
@@ -382,11 +383,11 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
           block
           color="neutral"
           variant="outline"
-          icon="i-lucide-code-xml"
+          size="lg"
           @pointerdown.stop
           @click.stop="isStrategyEditorOpen = true"
         >
-          Open code editor
+          Edit strategy code
         </UButton>
       </div>
       <DraggableModal
