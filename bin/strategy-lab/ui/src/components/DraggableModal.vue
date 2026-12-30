@@ -192,6 +192,11 @@ function onClose() {
   emit('update:open', false)
 }
 
+function requestClose() {
+  emit('update:open', false)
+  if (dialog.value?.open) dialog.value.close()
+}
+
 onBeforeUnmount(() => {
   stopDrag()
   if (dialog.value?.open) dialog.value.close()
@@ -226,7 +231,7 @@ onBeforeUnmount(() => {
           class="draggable-modal-close"
           type="button"
           :aria-label="closeLabel"
-          @click="dialog?.close()"
+          @click="requestClose"
         >
           <span aria-hidden="true">×</span>
         </button>
@@ -235,7 +240,7 @@ onBeforeUnmount(() => {
         <slot />
       </div>
       <footer v-if="$slots.footer" class="draggable-modal-footer">
-        <slot name="footer" />
+        <slot name="footer" :close="requestClose" />
       </footer>
     </dialog>
   </Teleport>
@@ -264,6 +269,10 @@ onBeforeUnmount(() => {
   font-size: var(--text-small);
   line-height: var(--text-small--line-height);
   translate: -50% -50%;
+}
+
+.draggable-modal:not([open]) {
+  display: none;
 }
 
 .draggable-modal::backdrop {

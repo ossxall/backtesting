@@ -415,9 +415,9 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
             @input="updateStrategyCode"
           ></textarea>
         </div>
-        <template #footer>
+        <template #footer="{ close }">
           <div class="strategy-code-modal-actions">
-            <UButton color="neutral" variant="outline" @click="isStrategyEditorOpen = false">
+            <UButton color="neutral" variant="outline" @click="close">
               Close
             </UButton>
           </div>
