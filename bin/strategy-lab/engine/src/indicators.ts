@@ -12,8 +12,8 @@ import {
 } from "./types.ts";
 
 const INDICATOR_ROOT = new URL("../Indicators/", import.meta.url);
-const MAX_INDICATOR_OUTPUT_BYTES = 100_000_000;
-const MAX_TOTAL_INDICATOR_OUTPUT_BYTES = 100_000_000;
+const MAX_INDICATOR_OUTPUT_BYTES = 1_000_000_000;
+const MAX_TOTAL_INDICATOR_OUTPUT_BYTES = 1_000_000_000;
 
 interface LoadedIndicator {
   metadata: IndicatorMetadata;
