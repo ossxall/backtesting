@@ -118,7 +118,7 @@ indicadores no se copian al journal.
 ## Límites y operación
 
 El runner aplica `runsc`, red deshabilitada, usuario no root, filesystem de solo
-lectura, capabilities eliminadas, `no-new-privileges`, 1 GiB de memoria, 1 CPU,
+lectura, capabilities eliminadas, `no-new-privileges`, 2 GiB de memoria, 1 CPU,
 64 procesos, 30 minutos y un único job concurrente. El input agregado se limita
 a 2 MB; el worker devuelve solo el artefacto calculado, no vuelve a transferir
 las velas reproducibles. El API las reconstruye desde el dataset autorizado y
