@@ -142,6 +142,7 @@ export async function calculateBacktest(options: RunBacktestOptions): Promise<Ba
     createdAt: new Date().toISOString(),
     datasetPath: options.datasetPath,
     datasetHash,
+    ...(options.strategySourceHash ? { strategyHash: options.strategySourceHash } : {}),
     config,
     candles,
     indicators,
