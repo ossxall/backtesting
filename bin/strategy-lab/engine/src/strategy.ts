@@ -139,14 +139,14 @@ function indicatorSnapshotsAtIndex(
 
 export function outputSnapshot(
   indicators: readonly IndicatorOutput[],
-  candles: Record<Timeframe, Candle[]>,
+  candles: Partial<Record<Timeframe, Candle[]>>,
   decisionTime: number,
   previousIndices: Map<Timeframe, number>,
 ): ReadonlyMap<Timeframe, TimeframeSnapshot> {
   const result = new Map<Timeframe, TimeframeSnapshot>();
 
   for (const timeframe of TIMEFRAMES) {
-    const available = candles[timeframe];
+    const available = candles[timeframe] ?? [];
     // Upper-bound search keeps decisions O(log n) on long minute histories.
     // Close is inclusive: an output is visible at exactly its candle close.
     let low = 0;
@@ -178,7 +178,7 @@ interface SnapshotCursorState {
 }
 
 function createSnapshotCursor(
-  candles: Record<Timeframe, Candle[]>,
+  candles: Partial<Record<Timeframe, Candle[]>>,
   indicators: readonly IndicatorOutput[],
 ): {
   advance(decisionTime: number): Set<Timeframe>;
@@ -191,7 +191,12 @@ function createSnapshotCursor(
       latestIndex: -1,
       observedIndex: -1,
       candle: null,
-      indicators: indicatorSnapshotsAtIndex(indicators, candles[timeframe], timeframe, -1),
+      indicators: indicatorSnapshotsAtIndex(
+        indicators,
+        candles[timeframe] ?? [],
+        timeframe,
+        -1,
+      ),
     });
   }
 
@@ -199,7 +204,7 @@ function createSnapshotCursor(
     advance(decisionTime) {
       const newlyClosed = new Set<Timeframe>();
       for (const timeframe of TIMEFRAMES) {
-        const available = candles[timeframe];
+        const available = candles[timeframe] ?? [];
         const state = states.get(timeframe)!;
         // Move forward through each timeframe once instead of searching its
         // full candle array for every 1m decision.
@@ -240,7 +245,7 @@ function createSnapshotCursor(
 }
 
 export async function evaluateStrategy(
-  candles: Record<Timeframe, Candle[]>,
+  candles: Partial<Record<Timeframe, Candle[]>>,
   indicators: readonly IndicatorOutput[],
   strategy: PreparedStrategy,
 ): Promise<Array<{ index: number; ruleId: string; value: unknown }>> {
@@ -248,7 +253,7 @@ export async function evaluateStrategy(
   if (rule === null) return [];
   const snapshotCursor = createSnapshotCursor(candles, indicators);
   const decisions: Array<{ index: number; ruleId: string; value: unknown }> = [];
-  for (const candle of candles["1m"]) {
+  for (const candle of candles["1m"] ?? []) {
     const newlyClosed = snapshotCursor.advance(candle.time + TIMEFRAME_MS["1m"]);
     if (!rule.evaluateOn.some((timeframe) => newlyClosed.has(timeframe))) continue;
 

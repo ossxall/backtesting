@@ -8,6 +8,7 @@ import { evaluateStrategy, prepareStrategy, strategyIdentity } from "./strategy.
 import { ENGINE_VERSION, PERSISTENCE_SCHEMA_VERSION } from "./constants.ts";
 import {
   TIMEFRAMES,
+  TIMEFRAME_MS,
   type BacktestConfig,
   type BacktestResult,
   type Candle,
@@ -30,11 +31,12 @@ export async function calculateBacktest(options: RunBacktestOptions): Promise<Ba
   if (await hashFile(options.datasetPath) !== datasetHash) {
     throw new Error("The input dataset changed while the backtest was being calculated.");
   }
-  const candles: Record<(typeof TIMEFRAMES)[number], Candle[]> = {
-    "1m": candles1m,
-    "30m": resampleCandles(candles1m, "30m"),
-    "1h": resampleCandles(candles1m, "1h"),
-  };
+  const candles = Object.fromEntries(
+    TIMEFRAMES.map((timeframe) => [
+      timeframe,
+      timeframe === "1m" ? candles1m : resampleCandles(candles1m, timeframe),
+    ]),
+  ) as Record<(typeof TIMEFRAMES)[number], Candle[]>;
   const strategy = await prepareStrategy(config);
   const indicators = await runIndicators(candles, config);
   const decisions = await evaluateStrategy(candles, indicators, strategy);
@@ -47,7 +49,15 @@ export async function calculateBacktest(options: RunBacktestOptions): Promise<Ba
     indicators: indicatorIdentity(indicators),
     strategy: strategyIdentity(strategy),
     timeframes: TIMEFRAMES,
-    resampling: { "30m": 30, "1h": 60, alignment: "UTC", incomplete: "discard" },
+    resampling: {
+      durationsMs: Object.fromEntries(
+        TIMEFRAMES.filter((timeframe) => timeframe !== "1m")
+          .map((timeframe) => [timeframe, TIMEFRAME_MS[timeframe]]),
+      ),
+      alignment: "UTC",
+      weeklyAnchor: "Monday",
+      incomplete: "discard",
+    },
   };
   return {
     id: sha256(canonicalJson(identity)),

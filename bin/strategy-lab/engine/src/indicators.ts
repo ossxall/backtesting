@@ -238,7 +238,7 @@ export function valueAtIndex(value: unknown, index: number, length: number): unk
 }
 
 export async function runIndicators(
-  candles: Record<Timeframe, import("./types.ts").Candle[]>,
+  candles: Partial<Record<Timeframe, import("./types.ts").Candle[]>>,
   config: BacktestConfig,
 ): Promise<IndicatorOutput[]> {
   const selected = await requestedIndicators(config);
@@ -251,7 +251,7 @@ export async function runIndicators(
   const { ChartGenerator } = await import(chartModulePath) as { ChartGenerator: unknown };
   const results: IndicatorOutput[] = [];
   for (const { timeframe, indicator } of selected) {
-    const timeframeCandles = candles[timeframe];
+    const timeframeCandles = candles[timeframe] ?? [];
     const raw = await indicator.run({
       ChartGenerator,
       ohlcvData: toOhlcvData(timeframeCandles),

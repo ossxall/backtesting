@@ -1,10 +1,36 @@
-export const TIMEFRAMES = ["1m", "30m", "1h"] as const;
+export const TIMEFRAMES = [
+  "1m",
+  "3m",
+  "5m",
+  "15m",
+  "30m",
+  "1h",
+  "2h",
+  "4h",
+  "6h",
+  "8h",
+  "12h",
+  "1d",
+  "3d",
+  "1w",
+] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
 
 export const TIMEFRAME_MS: Readonly<Record<Timeframe, number>> = {
   "1m": 60_000,
+  "3m": 3 * 60_000,
+  "5m": 5 * 60_000,
+  "15m": 15 * 60_000,
   "30m": 30 * 60_000,
   "1h": 60 * 60_000,
+  "2h": 2 * 60 * 60_000,
+  "4h": 4 * 60 * 60_000,
+  "6h": 6 * 60 * 60_000,
+  "8h": 8 * 60 * 60_000,
+  "12h": 12 * 60 * 60_000,
+  "1d": 24 * 60 * 60_000,
+  "3d": 3 * 24 * 60 * 60_000,
+  "1w": 7 * 24 * 60 * 60_000,
 };
 
 export interface Candle {
@@ -94,7 +120,7 @@ export interface BacktestResult {
   datasetPath: string;
   datasetHash: string;
   config: BacktestConfig;
-  candles: Record<Timeframe, Candle[]>;
+  candles: Partial<Record<Timeframe, Candle[]>>;
   indicators: IndicatorOutput[];
   decisions: Array<{ index: number; ruleId: string; value: unknown }>;
 }

@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS backtests (
 );
 CREATE TABLE IF NOT EXISTS candles (
   backtest_id TEXT NOT NULL REFERENCES backtests(id) ON DELETE CASCADE,
-  timeframe TEXT NOT NULL CHECK (timeframe IN ('1m', '30m', '1h')),
+  timeframe TEXT NOT NULL CHECK (timeframe IN ('1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w')),
   candle_index INTEGER NOT NULL,
   time INTEGER NOT NULL,
   open REAL NOT NULL,
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS indicators (
   backtest_id TEXT NOT NULL REFERENCES backtests(id) ON DELETE CASCADE,
   indicator_id TEXT NOT NULL,
   version TEXT NOT NULL,
-  timeframe TEXT NOT NULL CHECK (timeframe IN ('1m', '30m', '1h')),
+  timeframe TEXT NOT NULL CHECK (timeframe IN ('1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w')),
   parameters_json TEXT NOT NULL,
   schema_version INTEGER NOT NULL,
   visual_json TEXT NOT NULL,
@@ -69,7 +69,45 @@ export function openDatabase(path: string): Database {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path);
   db.exec(SCHEMA);
+  migrateTimeframeConstraints(db);
   return db;
+}
+
+function migrateTimeframeConstraints(db: Database): void {
+  const table = db.query(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'candles'",
+  ).get() as { sql?: string } | null;
+  if (!table?.sql || !table.sql.includes("'1m', '30m', '1h'")) return;
+
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    const migrate = db.transaction(() => {
+      db.exec(`
+        CREATE TEMP TABLE __saved_candles AS SELECT * FROM candles;
+        CREATE TEMP TABLE __saved_indicators AS SELECT * FROM indicators;
+        CREATE TEMP TABLE __saved_indicator_outputs AS SELECT * FROM indicator_outputs;
+        CREATE TEMP TABLE __saved_decisions AS SELECT * FROM decisions;
+        DROP TABLE decisions;
+        DROP TABLE indicator_outputs;
+        DROP TABLE indicators;
+        DROP TABLE candles;
+      `);
+      db.exec(SCHEMA);
+      db.exec(`
+        INSERT INTO candles SELECT * FROM __saved_candles;
+        INSERT INTO indicators SELECT * FROM __saved_indicators;
+        INSERT INTO indicator_outputs SELECT * FROM __saved_indicator_outputs;
+        INSERT INTO decisions SELECT * FROM __saved_decisions;
+        DROP TABLE __saved_decisions;
+        DROP TABLE __saved_indicator_outputs;
+        DROP TABLE __saved_indicators;
+        DROP TABLE __saved_candles;
+      `);
+    });
+    migrate();
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
 }
 
 export function openReadDatabase(path: string): Database {
@@ -99,7 +137,7 @@ export function persistBacktest(path: string, result: BacktestResult): void {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const timeframe of TIMEFRAMES) {
-        for (const candle of result.candles[timeframe]) {
+        for (const candle of result.candles[timeframe] ?? []) {
           insertCandle.run(result.id, timeframe, candle.index, candle.time, candle.open,
             candle.high, candle.low, candle.close, candle.volume);
         }
@@ -118,7 +156,7 @@ export function persistBacktest(path: string, result: BacktestResult): void {
       for (const indicator of result.indicators) {
         insertIndicator.run(result.id, indicator.id, indicator.version, indicator.timeframe,
           json(indicator.parameters), indicator.schemaVersion, json(indicator.visual));
-        const bars = result.candles[indicator.timeframe];
+        const bars = result.candles[indicator.timeframe] ?? [];
         for (let index = 0; index < bars.length; index += 1) {
           insertOutput.run(result.id, indicator.id, indicator.timeframe, index,
             json(valueAtIndex(indicator.outputs, index, bars.length)));

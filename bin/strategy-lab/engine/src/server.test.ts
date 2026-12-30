@@ -3,6 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createApiServer, discoverDatasets } from "../server.ts";
+import { sha256 } from "./canonical.ts";
+import type { HttpFetch } from "./backtestRequest.ts";
+import { TIMEFRAMES, type BacktestResult } from "./types.ts";
 
 const temporaryDirectories: string[] = [];
 
@@ -119,5 +122,158 @@ describe("discoverDatasets", () => {
     );
 
     await expect(discoverDatasets(datasetDir)).rejects.toThrow("Invalid dataset metadata");
+  });
+
+  test("accepts a safe backtest request without editing the shared config file", async () => {
+    const { datasetDir } = await createFixture();
+    await writeFile(join(datasetDir, "market-data.parquet"), "");
+    let receivedPath = "";
+    let receivedConfig: unknown;
+    const result = {
+      id: "a".repeat(64),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      datasetPath: "",
+      datasetHash: "b".repeat(64),
+      config: {},
+      candles: Object.fromEntries(TIMEFRAMES.map((timeframe) => [timeframe, []])),
+      indicators: [],
+      decisions: [],
+    } as unknown as BacktestResult;
+    const server = createApiServer({
+      port: 0,
+      datasetDir,
+      runBacktest: async ({ datasetPath, config }) => {
+        receivedPath = datasetPath;
+        receivedConfig = config;
+        return result;
+      },
+    });
+
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${server.port}/api/strategy-lab/engine/backtests`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ dataset: "market-data", indicators: {} }),
+        },
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        id: "a".repeat(64),
+        decisions: 0,
+      });
+      expect(receivedPath).toBe(join(datasetDir, "market-data.parquet"));
+      expect(receivedConfig).toEqual({ dataset: "market-data", indicators: {} });
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("validates the dataset and refuses to execute submitted strategy source", async () => {
+    const { datasetDir } = await createFixture();
+    await writeFile(join(datasetDir, "market-data.parquet"), "");
+    let executions = 0;
+    const server = createApiServer({
+      port: 0,
+      datasetDir,
+      runBacktest: async () => {
+        executions += 1;
+        throw new Error("must not execute");
+      },
+    });
+
+    try {
+      const base = `http://127.0.0.1:${server.port}/api/strategy-lab/engine/backtests`;
+      const unknownDataset = await fetch(base, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ dataset: "other", indicators: {} }),
+      });
+      expect(unknownDataset.status).toBe(422);
+
+      const strategyRequest = await fetch(base, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          dataset: "market-data",
+          indicators: {},
+          strategy: { source: "export const definition = {};" },
+        }),
+      });
+      expect(strategyRequest.status).toBe(503);
+      await expect(strategyRequest.json()).resolves.toMatchObject({
+        error: expect.stringContaining("isolated worker"),
+      });
+      expect(executions).toBe(0);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("verifies and deduplicates selected indicator UUIDs before refusing unsafe execution", async () => {
+    const { datasetDir } = await createFixture();
+    await writeFile(join(datasetDir, "market-data.parquet"), "");
+    const id = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
+    const contractTs = "export function run() { return {}; }";
+    let lookups = 0;
+    const server = createApiServer({
+      port: 0,
+      datasetDir,
+      indicatorsServiceUrl: "http://indicators.test",
+      fetch: (async () => {
+        lookups += 1;
+        return Response.json({
+          id,
+          contractTs,
+          sha256: sha256(contractTs),
+          contractSchemaVersion: 1,
+        });
+      }) as HttpFetch,
+      runBacktest: async () => {
+        throw new Error("must not execute");
+      },
+    });
+
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${server.port}/api/strategy-lab/engine/backtests`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            dataset: "market-data",
+            indicators: { "30m": [id], "1h": [id] },
+          }),
+        },
+      );
+      expect(response.status).toBe(503);
+      expect(lookups).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("rejects unsupported timeframe and non-JSON requests", async () => {
+    const { datasetDir } = await createFixture();
+    const server = createApiServer({ port: 0, datasetDir });
+    try {
+      const url = `http://127.0.0.1:${server.port}/api/strategy-lab/engine/backtests`;
+      const invalidTimeframe = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ dataset: "market", indicators: { "2w": [] } }),
+      });
+      expect(invalidTimeframe.status).toBe(400);
+
+      const invalidType = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: "{}",
+      });
+      expect(invalidType.status).toBe(415);
+    } finally {
+      server.stop(true);
+    }
   });
 });

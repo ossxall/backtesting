@@ -1,19 +1,22 @@
-import type { Candle, Timeframe } from "./types.ts";
+import { TIMEFRAME_MS, type Candle, type Timeframe } from "./types.ts";
 
-const WINDOWS = {
-  "30m": { durationMs: 30 * 60_000, expectedBars: 30 },
-  "1h": { durationMs: 60 * 60_000, expectedBars: 60 },
-} as const;
+const WEEK_ANCHOR_OFFSET_MS = 3 * 24 * 60 * 60_000;
 
 export function resampleCandles(
   candles: readonly Candle[],
   timeframe: Exclude<Timeframe, "1m">,
 ): Candle[] {
-  const { durationMs, expectedBars } = WINDOWS[timeframe];
+  const durationMs = TIMEFRAME_MS[timeframe];
+  const expectedBars = durationMs / TIMEFRAME_MS["1m"];
+  // Weekly candles start Monday 00:00 UTC. Other windows are aligned to the
+  // Unix epoch, which is also UTC midnight for daily intervals.
+  const anchorOffset = timeframe === "1w" ? WEEK_ANCHOR_OFFSET_MS : 0;
   const groups = new Map<number, Candle[]>();
 
   for (const candle of candles) {
-    const bucket = Math.floor(candle.time / durationMs) * durationMs;
+    const bucket =
+      Math.floor((candle.time + anchorOffset) / durationMs) * durationMs -
+      anchorOffset;
     const group = groups.get(bucket);
     if (group) group.push(candle);
     else groups.set(bucket, [candle]);

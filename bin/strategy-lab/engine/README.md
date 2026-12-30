@@ -1,9 +1,9 @@
 # Backtesting engine
 
 The engine reads a UTC 1-minute OHLCV Parquet dataset, validates it, derives
-complete UTC-aligned 30-minute and 1-hour candles, runs the indicator modules,
-evaluates the configured strategy, and atomically stores complete results in
-SQLite. It does not execute orders.
+complete UTC-aligned candles for the UI's supported timeframes, runs configured
+indicators and a strategy, and atomically stores complete results in SQLite. It
+does not execute orders.
 
 ```sh
 bun install
@@ -13,15 +13,32 @@ bun test
 
 The local API server is a separate process from the backtest CLI. Start it from
 this directory with `./local.sh server`; it listens on `127.0.0.1:8787` and exposes
-`GET /api/strategy-lab/engine/datasets`, which lists `.parquet` files from `dataset/` and returns
-metadata from matching `<name>.json` sidecars in a `metadata` map keyed by dataset
-name. Each sidecar must contain a matching `name` and non-empty `symbol`,
-`granularity`, and `source` strings. Dataset selection is owned by the UI and is
-not read from the engine API's catalog.
+`GET /api/strategy-lab/engine/datasets`, which lists `.parquet` files from
+`dataset/` and returns metadata from matching `<name>.json` sidecars in a
+`metadata` map keyed by dataset name. Each sidecar must contain a matching
+`name` and non-empty `symbol`, `granularity`, and `source` strings.
+
+The UI posts its config to `POST /api/strategy-lab/engine/backtests`. The endpoint
+validates the dataset against that catalog, validates UUID/timeframe selections,
+and resolves each unique published indicator through the Indicators Service.
+Set `INDICATORS_SERVICE_URL` to override its default base URL
+(`http://127.0.0.1:3003`). Retrieved contract IDs, schema versions, and SHA-256
+hashes are checked; no local indicator fallback is used.
+
+**Code execution is intentionally disabled on this HTTP route for now.** The
+route returns `503` when strategy source or published indicator code needs to
+run. The source must not be evaluated in the HTTP process; enabling it requires
+the isolated worker and resource restrictions described in
+[`docs/improve.md`](../../../docs/improve.md). A request with no strategy and no
+indicators can run synchronously and returns a compact result summary.
+
+The engine supports `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`,
+`8h`, `12h`, `1d`, `3d`, and `1w`. Resampling requires complete minute bars;
+daily windows are UTC-aligned and weekly candles start Monday at 00:00 UTC.
 
 The CLI reads its configuration from `config.json` in this directory and writes
-`backtests.sqlite` inside `bin/engine`. The required `dataset` value is a
-filename without a path or extension, read from `bin/engine/dataset/<name>.parquet`.
+`backtests.sqlite` inside this directory. The required `dataset` value is a
+filename without a path or extension, read from `dataset/<name>.parquet`.
 Only entries explicitly listed in `config.json` are loaded; omitted indicators
 and an omitted strategy is not run. Each configured id must match a module
 filename and its declared id. Indicator IDs are listed under each timeframe;
@@ -42,7 +59,7 @@ example, to run RSI on 30-minute and 1-hour candles and select one strategy rule
 }
 ```
 
-The dataset path remains configured in `index.ts`.
+The CLI uses the dataset path configured in `index.ts`.
 
 Indicators are loaded directly from `Indicators/<id>.ts` (or `.js`) and reused
 for every configured timeframe. Each indicator exports `definition` metadata

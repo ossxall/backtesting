@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { resampleCandles } from "./resample.ts";
-import type { Candle } from "./types.ts";
+import { TIMEFRAMES, TIMEFRAME_MS, type Candle } from "./types.ts";
 
 function minuteCandles(count: number, start = 0): Candle[] {
   return Array.from({ length: count }, (_, index) => {
@@ -49,6 +49,28 @@ describe("deterministic resampling", () => {
     expect(resampleCandles(candles, "30m").map(({ time }) => time)).toEqual([
       0,
       60 * 60_000,
+    ]);
+  });
+
+  test("resamples every UI timeframe using complete UTC-aligned candles", () => {
+    for (const timeframe of TIMEFRAMES.filter((candidate) => candidate !== "1m")) {
+      const duration = TIMEFRAME_MS[timeframe];
+      const start = timeframe === "1w" ? 4 * 24 * 60 * 60_000 : 0;
+      const source = minuteCandles(duration / TIMEFRAME_MS["1m"], start);
+      const result = resampleCandles(source, timeframe);
+      expect(result).toHaveLength(1);
+      expect(result[0]!.time).toBe(start);
+      expect(result[0]!.open).toBe(source[0]!.open);
+      expect(result[0]!.close).toBe(source.at(-1)!.close);
+    }
+  });
+
+  test("anchors weekly candles at Monday 00:00 UTC", () => {
+    const monday = 4 * 24 * 60 * 60_000;
+    const oneWeek = TIMEFRAME_MS["1w"] / TIMEFRAME_MS["1m"];
+    const candles = minuteCandles(oneWeek + 1, monday - 60_000);
+    expect(resampleCandles(candles, "1w").map(({ time }) => time)).toEqual([
+      monday,
     ]);
   });
 });

@@ -1,10 +1,21 @@
 import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { extname, basename, join, resolve } from "node:path";
+import { runBacktest } from "./src/backtest.ts";
+import {
+  BacktestRequestError,
+  type HttpFetch,
+  MAX_BACKTEST_REQUEST_BYTES,
+  parseBacktestRequest,
+  resolvePublishedIndicatorContracts,
+} from "./src/backtestRequest.ts";
+import type { BacktestConfig, BacktestResult } from "./src/types.ts";
 
 const DATASET_DIR = resolve(import.meta.dir, "dataset");
 const DATASET_CATALOG_PATH = "/api/strategy-lab/engine/datasets";
+const BACKTESTS_PATH = "/api/strategy-lab/engine/backtests";
 const DATASET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+const DEFAULT_INDICATORS_SERVICE_URL = "http://127.0.0.1:3003";
 
 export type DatasetMetadata = {
   name: string;
@@ -22,6 +33,9 @@ type ApiServerOptions = {
   hostname?: string;
   port?: number;
   datasetDir?: string;
+  indicatorsServiceUrl?: string;
+  fetch?: HttpFetch;
+  runBacktest?: (options: { datasetPath: string; config: BacktestConfig }) => Promise<BacktestResult>;
 };
 
 function isMissingPath(error: unknown): boolean {
@@ -89,12 +103,79 @@ export async function discoverDatasets(datasetDir = DATASET_DIR): Promise<Datase
 
 export function createApiServer(options: ApiServerOptions = {}) {
   const datasetDir = options.datasetDir ?? DATASET_DIR;
+  const indicatorsServiceUrl =
+    options.indicatorsServiceUrl ??
+    process.env.INDICATORS_SERVICE_URL ??
+    DEFAULT_INDICATORS_SERVICE_URL;
 
   return Bun.serve({
     hostname: options.hostname ?? "127.0.0.1",
     port: options.port ?? 8787,
     async fetch(request) {
       const { pathname } = new URL(request.url);
+      if (pathname === BACKTESTS_PATH) {
+        if (request.method !== "POST") {
+          return Response.json({ error: "Method not allowed" }, { status: 405 });
+        }
+
+        try {
+          const value = await readRequestJson(request);
+          const backtestRequest = parseBacktestRequest(value);
+          const catalog = await discoverDatasets(datasetDir);
+          if (!catalog.datasets.includes(backtestRequest.dataset)) {
+            throw new BacktestRequestError(
+              `Unknown dataset '${backtestRequest.dataset}'.`,
+              422,
+            );
+          }
+
+          const contracts = await resolvePublishedIndicatorContracts(
+            backtestRequest,
+            indicatorsServiceUrl,
+            options.fetch ?? fetch,
+          );
+          if (backtestRequest.strategy || contracts.size > 0) {
+            throw new BacktestRequestError(
+              "Backtest code execution is disabled until strategy and indicator contracts run in an isolated worker.",
+              503,
+            );
+          }
+
+          const config: BacktestConfig = {
+            dataset: backtestRequest.dataset,
+            indicators: backtestRequest.indicators,
+          };
+          const result = await (options.runBacktest ?? runBacktest)({
+            datasetPath: resolve(datasetDir, `${backtestRequest.dataset}.parquet`),
+            config,
+          });
+          return Response.json({
+            id: result.id,
+            candles: Object.fromEntries(
+              Object.entries(result.candles).map(([timeframe, candles]) => [
+                timeframe,
+                candles.length,
+              ]),
+            ),
+            indicators: result.indicators.map(({ id, timeframe, version }) => ({
+              id,
+              timeframe,
+              version,
+            })),
+            decisions: result.decisions.length,
+          }, {
+            headers: { "Cache-Control": "no-store" },
+          });
+        } catch (error) {
+          if (error instanceof BacktestRequestError) {
+            return Response.json({ error: error.message }, { status: error.status });
+          }
+          const message = error instanceof Error ? error.message : String(error);
+          console.error("Failed to run backtest request:", message);
+          return Response.json({ error: "Failed to run backtest" }, { status: 500 });
+        }
+      }
+
       if (pathname !== DATASET_CATALOG_PATH) {
         return Response.json({ error: "Not found" }, { status: 404 });
       }
@@ -113,6 +194,51 @@ export function createApiServer(options: ApiServerOptions = {}) {
       }
     },
   });
+}
+
+async function readRequestJson(request: Request): Promise<unknown> {
+  const contentType = request.headers.get("content-type")
+    ?.split(";", 1)[0]
+    ?.trim()
+    .toLowerCase();
+  if (contentType !== "application/json") {
+    throw new BacktestRequestError("Content-Type must be application/json.", 415);
+  }
+  const declaredLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BACKTEST_REQUEST_BYTES) {
+    throw new BacktestRequestError("Request body exceeds the size limit.", 413);
+  }
+  if (!request.body) throw new BacktestRequestError("Request body must be valid JSON.", 400);
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_BACKTEST_REQUEST_BYTES) {
+        await reader.cancel();
+        throw new BacktestRequestError("Request body exceeds the size limit.", 413);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const body = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(body)) as unknown;
+  } catch {
+    throw new BacktestRequestError("Request body must be valid JSON.", 400);
+  }
 }
 
 if (import.meta.main) {

@@ -13,6 +13,7 @@ import type { StrategyData } from './blocks'
 import StrategyNode from './components/StrategyNode.vue'
 import { lucideIcons } from './icons'
 import { buildBacktestConfig } from './services/backtestConfig'
+import { submitBacktest } from './services/backtest'
 import { useDatasetsStore } from './stores/datasets'
 import { useStrategyStore } from './stores/strategy'
 
@@ -43,6 +44,9 @@ const fitViewOptions = {
   padding: { left: '1%', right: '1%', top: '2%', bottom: '2%' },
 } as const
 const isStrategySettingsOpen = ref(false)
+const isBacktestRunning = ref(false)
+const backtestMessage = ref('')
+const backtestError = ref(false)
 const strategySettingsDialog = ref<HTMLDialogElement | null>(null)
 const selectedNodeTitle = computed(() => {
   const node = selectedNode.value
@@ -118,15 +122,21 @@ function updateInitialCapital(event: Event) {
   strategyStore.setInitialCapital(value)
 }
 
-function runBacktest() {
+async function runBacktest() {
+  if (isBacktestRunning.value) return
+  backtestMessage.value = ''
+  backtestError.value = false
+
   try {
     const config = buildBacktestConfig(strategyStore.nodes.map((node) => node.data))
-    console.log('Backtest config:', config)
+    isBacktestRunning.value = true
+    const result = await submitBacktest(config)
+    backtestMessage.value = `Backtest ${result.id.slice(0, 12)} completed · ${result.decisions} decisions`
   } catch (error) {
-    console.error(
-      'Unable to build backtest config:',
-      error instanceof Error ? error.message : error,
-    )
+    backtestError.value = true
+    backtestMessage.value = error instanceof Error ? error.message : 'Unable to run the backtest.'
+  } finally {
+    isBacktestRunning.value = false
   }
 }
 
@@ -212,7 +222,10 @@ function toggleView() {
 
       <div v-if="activeView === 'strategy'" class="topbar-actions">
         <span class="saved-state"><span class="saved-dot"></span> All changes saved</span>
-        <UButton class="run-button" type="button" color="neutral" variant="solid" size="xs" @click="runBacktest"><component :is="lucideIcons.play" :size="11" aria-hidden="true" /> Run backtest</UButton>
+        <UButton class="run-button" type="button" color="neutral" variant="solid" size="xs" :disabled="isBacktestRunning" @click="runBacktest">
+          <component :is="lucideIcons.play" :size="11" aria-hidden="true" />
+          {{ isBacktestRunning ? 'Running…' : 'Run backtest' }}
+        </UButton>
       </div>
     </header>
 
@@ -316,7 +329,8 @@ function toggleView() {
       </div>
 
       <footer class="workspace-status">
-        <span><span class="status-light"></span> Ready to backtest</span>
+        <span v-if="!backtestMessage"><span class="status-light"></span> Ready to backtest</span>
+        <span v-else class="backtest-status" :class="{ 'backtest-status-error': backtestError }" role="status" aria-live="polite">{{ backtestMessage }}</span>
         <span class="status-right">Last edited just now <span class="status-divider">·</span> v1.0</span>
       </footer>
     </main>
@@ -490,6 +504,7 @@ function toggleView() {
 .saved-state { display: flex; align-items: center; gap: 7px; color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); white-space: nowrap; }
 .saved-dot, .status-light { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .run-button { border: 0; cursor: pointer; font-family: inherit; }
+.run-button:disabled { opacity: .65; cursor: wait; }
 .run-button { display: flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 6px; background: var(--accent); color: var(--ui-text-inverted); font-size: var(--text-chart-legend); line-height: var(--text-chart-legend--line-height); font-weight: 680; }
 .run-button:hover { background: var(--ui-color-neutral-50); }
 
@@ -533,6 +548,8 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 .status-light { width: 5px; height: 5px; background: var(--accent); }
 .status-right { color: var(--ui-text-dimmed); }
 .status-divider { margin: 0 5px; color: var(--ui-color-neutral-600); }
+.backtest-status { overflow: hidden; max-width: min(65vw, 680px); color: var(--ui-text-toned); text-overflow: ellipsis; white-space: nowrap; }
+.backtest-status-error { color: var(--ui-error); }
 
 .inspector { border-left: 1px solid var(--border-subtle); }
 .inspector-heading { padding: 21px 15px 18px; }

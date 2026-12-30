@@ -9,21 +9,27 @@ backtest usando los indicadores publicados en el Indicators Service.
 El engine no debe mantener copias locales del catálogo ni del código fuente de
 los indicadores. Debe resolver los IDs publicados consultando el servicio.
 
-## Estado actual
+## Estado de implementación
 
-- `ui/src/App.vue`: `runBacktest()` construye el config y lo muestra en consola;
-  no hace una petición al engine.
-- `ui/src/services/backtestConfig.ts`: fija una estrategia por `{ id, version }`
-  y no incluye el código del bloque de estrategia.
-- `engine/server.ts`: ofrece el catálogo de datasets, pero no recibe solicitudes
-  para ejecutar backtests.
+- `ui/src/App.vue` construye el config y lo envía por `POST
+  /api/strategy-lab/engine/backtests`; presenta el estado o error en la UI.
+- `ui/src/services/backtestConfig.ts` incluye el código actual del bloque
+  Strategy como `strategy.source`.
+- `engine/server.ts` ofrece el catálogo de datasets y recibe solicitudes de
+  backtest. Valida el dataset contra el catálogo, limita/valida el body y no
+  modifica `config.json`.
 - `engine/index.ts`: el CLI lee `engine/config.json`. En cambio,
   `runBacktest()` ya acepta un objeto de configuración, por lo que la API puede
   ejecutar la solicitud directamente sin sobrescribir ese archivo compartido.
-- `engine/src/indicators.ts`: resuelve indicadores como módulos locales en
-  `engine/Indicators/`; aún no consulta el Indicators Service.
-- La UI permite seleccionar timeframes que exceden los soportados por el
-  engine, que actualmente son `1m`, `30m` y `1h`.
+- El CLI sigue usando indicadores y estrategias locales. La API consulta el
+  Indicators Service por UUID, verifica ID, hash y schema, y no usa fallback
+  local.
+- El engine ya resamplea los timeframes ofrecidos por la UI: `1m`, `3m`, `5m`,
+  `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`, `12h`, `1d`, `3d` y `1w`.
+- **La ejecución de `strategy.source` y de contratos remotos sigue deshabilitada
+  en la API**: las solicitudes que los requieren reciben `503` hasta que exista
+  el worker aislado descrito en Seguridad y validación. Una solicitud sin
+  estrategia ni indicadores puede ejecutarse de forma síncrona.
 
 ## Flujo propuesto
 
@@ -35,10 +41,12 @@ los indicadores. Debe resolver los IDs publicados consultando el servicio.
 3. El engine valida el config y resuelve cada UUID único en el Indicators
    Service mediante `GET
    /api/indicator-lab/indicators/get-indicator/{id}`.
-4. El engine verifica la respuesta del servicio, prepara los contratos de
-   indicadores y los ejecuta sobre las velas del timeframe correspondiente.
-5. El engine ejecuta la estrategia, persiste el resultado del backtest y
-   responde con el ID y el estado o resumen de la ejecución.
+4. El engine verifica la respuesta del servicio. Cuando exista el worker
+   aislado, preparará y ejecutará los contratos sobre las velas del timeframe
+   correspondiente.
+5. Cuando se implemente el worker aislado, el engine ejecutará la estrategia,
+   persistirá el resultado del backtest y responderá con el ID y el estado o
+   resumen de la ejecución.
 
 Se recomienda configurar la URL base del Indicators Service mediante una
 variable de entorno. La petición debe hacerla el engine, no la UI, para que la
@@ -95,8 +103,9 @@ Ejemplo de body:
 `strategy.source` contiene como string JSON el código TypeScript completo de la
 definición. Los timeframes y UUIDs son ilustrativos: la UI envía los que estén
 seleccionados y soportados. No se envían parámetros de indicadores. El nombre
-`source` debe mantenerse consistente entre UI y engine. Este endpoint todavía
-no existe; actualmente el botón construye el config y lo muestra en consola.
+`source` debe mantenerse consistente entre UI y engine. El endpoint ya valida
+la solicitud y resuelve los indicadores publicados; devuelve `503` si la
+solicitud requiere ejecutar código hasta que se implemente el aislamiento.
 
 ## Resolución de indicadores
 

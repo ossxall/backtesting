@@ -4,19 +4,16 @@ export type BacktestConfig = {
   dataset: string
   indicators: Record<string, string[]>
   strategy: {
-    id: string
-    version: string
+    source: string
   }
 }
-
-const strategyDefinition = {
-  id: 'rsi-30m-confirmed-by-1h',
-  version: '1.0.0',
-} as const
 
 export function buildBacktestConfig(blocks: readonly StrategyData[]): BacktestConfig {
   const dataset = blocks.find((block) => block.blockId === 'dataset')?.datasetId
   if (!dataset) throw new Error('Select a dataset before running the backtest.')
+
+  const strategySource = blocks.find((block) => block.blockId === 'strategy')?.code ?? ''
+  if (!strategySource.trim()) throw new Error('Add strategy code before running the backtest.')
 
   const indicatorsBlock = blocks.find((block) => block.blockId === 'indicators')
   const timeframeBlock = blocks.find((block) => block.blockId === 'timeframe')
@@ -32,6 +29,6 @@ export function buildBacktestConfig(blocks: readonly StrategyData[]): BacktestCo
   return {
     dataset,
     indicators,
-    strategy: { ...strategyDefinition },
+    strategy: { source: strategySource },
   }
 }
