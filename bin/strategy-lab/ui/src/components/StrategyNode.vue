@@ -397,10 +397,6 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
         panel-class="strategy-code-modal"
       >
         <div class="strategy-code-modal-body">
-          <div class="strategy-code-heading">
-            <label :for="`strategy-code-editor-${id}`">STRATEGY CODE</label>
-            <span>{{ strategyCodeLineCount }} {{ strategyCodeLineCount === 1 ? 'line' : 'lines' }}</span>
-          </div>
           <textarea
             :id="`strategy-code-editor-${id}`"
             class="strategy-code-editor"
@@ -477,8 +473,6 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
 .indicator-container { max-height: 480px; padding: 9px 0 8px; overflow-y: auto; border-top: 1px solid var(--ui-border-muted); }
 .timeframe-container { padding: 9px 0 8px; border-top: 1px solid var(--ui-border-muted); }
 .strategy-code-container { padding: 9px 0 8px; border-top: 1px solid var(--ui-border-muted); }
-.strategy-code-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); font-weight: 700; letter-spacing: .75px; }
-.strategy-code-heading span { color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); font-weight: 500; letter-spacing: 0; }
 .strategy-code-summary { margin: 0 0 8px; color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); }
 .strategy-code-trigger { font-size: var(--text-chart-legend); }
 .strategy-code-modal-body { display: flex; flex-direction: column; gap: 8px; }
