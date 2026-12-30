@@ -16,6 +16,13 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     allowedHosts: ['indicator.localhost'],
+    proxy: {
+      // Route direct :5173 API requests through the development gateway.
+      '/api': {
+        target: 'http://indicator.localhost',
+        changeOrigin: true,
+      },
+    },
   },
   resolve: {
     alias: {
