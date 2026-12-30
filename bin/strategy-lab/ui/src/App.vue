@@ -156,7 +156,7 @@ function toggleView() {
         <span class="brand-name">OPEN <span>STRATEGY</span></span>
       </a>
 
-      <div class="topbar-divider"></div>
+      <USeparator class="topbar-divider h-6" orientation="vertical" />
       <div class="breadcrumb">
         <template v-if="activeView === 'strategy'">
           <span>Workspace</span>
@@ -464,7 +464,6 @@ function toggleView() {
 
 .brand-name { font-family: "InterVariable", Inter, ui-sans-serif, system-ui, sans-serif; font-size: var(--text-chart-legend); font-weight: 750; letter-spacing: 1.45px; }
 .brand-name span { margin-left: 4px; color: var(--text-muted); font-weight: 450; }
-.topbar-divider { width: 1px; height: 24px; background: var(--border-subtle); }
 .breadcrumb { display: flex; align-items: center; gap: 10px; min-width: 0; padding-left: 23px; color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); line-height: var(--text-chart-legend--line-height); }
 .breadcrumb strong { overflow: hidden; color: var(--ui-text); font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
 .mobile-view-toggle { display: none; }
