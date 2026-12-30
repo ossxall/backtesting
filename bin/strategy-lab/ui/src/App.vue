@@ -457,7 +457,7 @@ function toggleView() {
   display: flex;
   align-items: center;
   gap: 10px;
-  width: 225px;
+  width: 140px;
   color: var(--text-primary);
   text-decoration: none;
 }
