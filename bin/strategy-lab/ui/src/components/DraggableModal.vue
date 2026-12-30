@@ -227,14 +227,16 @@ onBeforeUnmount(() => {
           <h2 :id="titleId">{{ title }}</h2>
           <p v-if="description" :id="descriptionId">{{ description }}</p>
         </div>
-        <button
+        <UButton
           class="draggable-modal-close"
           type="button"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          icon="i-lucide-x"
           :aria-label="closeLabel"
           @click="requestClose"
-        >
-          <span aria-hidden="true">×</span>
-        </button>
+        />
       </header>
       <div class="draggable-modal-body">
         <slot />
@@ -317,26 +319,8 @@ onBeforeUnmount(() => {
 }
 
 .draggable-modal-close {
-  display: grid;
-  width: 26px;
-  height: 26px;
-  flex: 0 0 auto;
-  place-items: center;
-  margin: -2px -4px 0 0;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ui-text-dimmed);
-  cursor: pointer;
-  font-size: 21px;
-  line-height: 1;
+  margin: -4px -4px 0 0;
   touch-action: auto;
-}
-
-.draggable-modal-close:hover {
-  background: var(--surface-overlay);
-  color: var(--ui-text-highlighted);
 }
 
 .draggable-modal-body {
