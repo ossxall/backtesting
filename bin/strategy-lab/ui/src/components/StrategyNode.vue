@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/vue'
 import {
   timeframeOptions,
@@ -65,6 +65,21 @@ const strategyCode = computed(() => props.data.code ?? '')
 const strategyCodeLineCount = computed(() =>
   strategyCode.value ? strategyCode.value.split(/\r\n|\r|\n/).length : 0,
 )
+let strategyModalPanel: HTMLElement | null = null
+let strategyModalDragStart: {
+  x: number
+  y: number
+  offsetX: number
+  offsetY: number
+  left: number
+  top: number
+  right: number
+  bottom: number
+} | null = null
+let strategyModalOffset = { x: 0, y: 0 }
+let strategyModalDragFrame: number | null = null
+let strategyModalPendingPoint: { x: number; y: number } | null = null
+let strategyModalPointerId: number | null = null
 const nodeTitle = computed(() =>
   props.data.blockId === 'dataset'
     ? (datasetMetadata.value?.symbol ?? props.data.datasetId ?? props.data.title)
@@ -151,6 +166,112 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
     target.setSelectionRange(start + indent.length, start + indent.length)
   })
 }
+
+function startStrategyModalDrag(event: PointerEvent) {
+  if (event.button !== 0 || !event.isPrimary) return
+  if (!(event.target instanceof Element)) return
+  const header = event.target.closest('[data-slot="header"]')
+  const panel = event.target.closest<HTMLElement>('.strategy-code-modal')
+  if (!header || !panel || !panel.contains(header)) return
+  if (event.target.closest('button, a, input, textarea, select, [role="button"]')) return
+
+  event.preventDefault()
+  strategyModalPanel = panel
+  strategyModalPointerId = event.pointerId
+  const rect = panel.getBoundingClientRect()
+  strategyModalDragStart = {
+    x: event.clientX,
+    y: event.clientY,
+    offsetX: strategyModalOffset.x,
+    offsetY: strategyModalOffset.y,
+    left: rect.left,
+    top: rect.top,
+    right: rect.right,
+    bottom: rect.bottom,
+  }
+  panel.classList.add('is-dragging')
+  window.addEventListener('pointermove', moveStrategyModal, true)
+  window.addEventListener('pointerup', stopStrategyModalDrag, true)
+  window.addEventListener('pointercancel', stopStrategyModalDrag, true)
+}
+
+function moveStrategyModal(event: PointerEvent) {
+  if (
+    !strategyModalDragStart
+    || !strategyModalPanel
+    || event.pointerId !== strategyModalPointerId
+  ) return
+
+  strategyModalPendingPoint = { x: event.clientX, y: event.clientY }
+  if (strategyModalDragFrame !== null) return
+
+  strategyModalDragFrame = requestAnimationFrame(() => {
+    strategyModalDragFrame = null
+    const point = strategyModalPendingPoint
+    strategyModalPendingPoint = null
+    if (point) applyStrategyModalPosition(point.x, point.y)
+  })
+}
+
+function applyStrategyModalPosition(clientX: number, clientY: number) {
+  if (!strategyModalDragStart || !strategyModalPanel) return
+
+  const deltaX = clientX - strategyModalDragStart.x
+  const deltaY = clientY - strategyModalDragStart.y
+  const boundedDeltaX = Math.min(
+    window.innerWidth - 12 - strategyModalDragStart.right,
+    Math.max(12 - strategyModalDragStart.left, deltaX),
+  )
+  const boundedDeltaY = Math.min(
+    window.innerHeight - 12 - strategyModalDragStart.bottom,
+    Math.max(12 - strategyModalDragStart.top, deltaY),
+  )
+
+  strategyModalOffset = {
+    x: strategyModalDragStart.offsetX + boundedDeltaX,
+    y: strategyModalDragStart.offsetY + boundedDeltaY,
+  }
+  strategyModalPanel.style.translate =
+    `calc(-50% + ${strategyModalOffset.x}px) calc(-50% + ${strategyModalOffset.y}px)`
+}
+
+function stopStrategyModalDrag(event?: PointerEvent) {
+  if (event && event.pointerId !== strategyModalPointerId) return
+  if (strategyModalDragFrame !== null) {
+    cancelAnimationFrame(strategyModalDragFrame)
+    strategyModalDragFrame = null
+  }
+  if (strategyModalPendingPoint) {
+    applyStrategyModalPosition(strategyModalPendingPoint.x, strategyModalPendingPoint.y)
+  }
+  if (event) applyStrategyModalPosition(event.clientX, event.clientY)
+  strategyModalPendingPoint = null
+  strategyModalDragStart = null
+  strategyModalPointerId = null
+  strategyModalPanel?.classList.remove('is-dragging')
+  window.removeEventListener('pointermove', moveStrategyModal, true)
+  window.removeEventListener('pointerup', stopStrategyModalDrag, true)
+  window.removeEventListener('pointercancel', stopStrategyModalDrag, true)
+}
+
+function detachStrategyModalDrag() {
+  stopStrategyModalDrag()
+  window.removeEventListener('pointerdown', startStrategyModalDrag, true)
+  if (strategyModalPanel) strategyModalPanel.style.translate = ''
+  strategyModalPanel = null
+  strategyModalOffset = { x: 0, y: 0 }
+}
+
+watch(isStrategyEditorOpen, (isOpen) => {
+  if (!isOpen) {
+    detachStrategyModalDrag()
+    return
+  }
+
+  window.addEventListener('pointerdown', startStrategyModalDrag, true)
+}, { flush: 'sync' })
+
+onBeforeUnmount(detachStrategyModalDrag)
 
 </script>
 
@@ -565,6 +686,25 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
 :deep(.timeframe-select-input) {
   font-size: var(--text-chart-legend);
   line-height: var(--text-chart-legend--line-height);
+}
+
+:deep(.strategy-code-modal [data-slot="header"]) {
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+:deep(.strategy-code-modal.is-dragging) {
+  animation: none;
+}
+
+:deep(.strategy-code-modal [data-slot="header"] button) {
+  cursor: pointer;
+  touch-action: auto;
+}
+
+:deep(.strategy-code-modal.is-dragging [data-slot="header"]) {
+  cursor: grabbing;
 }
 
 :deep(.vue-flow__handle) {
