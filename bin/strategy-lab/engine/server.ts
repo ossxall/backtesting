@@ -48,6 +48,40 @@ const DEFAULT_INDICATORS_SERVICE_URL = "http://127.0.0.1:3003";
 const DEFAULT_JOBS_DIR = resolve(import.meta.dir, ".jobs");
 const JOBS_MAX_IN_FLIGHT = 16;
 
+type LogLevel = "info" | "warn" | "error";
+type LogFields = Record<string, unknown>;
+
+function log(level: LogLevel, event: string, fields: LogFields = {}): void {
+  console[level](JSON.stringify({
+    timestamp: new Date().toISOString(),
+    service: "strategy-engine",
+    event,
+    ...fields,
+  }));
+}
+
+function safeLogText(value: string, maxLength = 500): string {
+  return value
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, "[redacted-url]")
+    .replace(/[\r\n\t]+/g, " ")
+    .slice(0, maxLength);
+}
+
+function errorFields(error: unknown): LogFields {
+  if (error instanceof Error) {
+    return {
+      errorType: safeLogText(error.name || "Error", 80),
+      errorMessage: safeLogText(error.message || "Unknown error."),
+    };
+  }
+  return { errorType: "UnknownError", errorMessage: "Unknown error." };
+}
+
+function durationSince(startedAt: number): number {
+  return Math.round(performance.now() - startedAt);
+}
+
 export type DatasetMetadata = {
   name: string;
   symbol: string;
@@ -198,8 +232,7 @@ export function createApiServer(options: ApiServerOptions = {}) {
               headers: { "Cache-Control": "no-store" },
             });
           } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            console.error("Failed to load backtests:", message);
+            log("error", "backtest_history_load_failed", errorFields(error));
             return Response.json({ error: "Failed to load backtests" }, { status: 500 });
           }
         }
@@ -207,6 +240,8 @@ export function createApiServer(options: ApiServerOptions = {}) {
           return Response.json({ error: "Method not allowed" }, { status: 405 });
         }
 
+        const requestId = crypto.randomUUID();
+        const requestStartedAt = performance.now();
         try {
           const value = await readRequestJson(request);
           const backtestRequest = parseBacktestRequest(value);
@@ -251,13 +286,32 @@ export function createApiServer(options: ApiServerOptions = {}) {
               throw new BacktestRequestError("Resolved contracts exceed the aggregate size limit.", 413);
             }
             await createJob(backtestDatabasePath, jobsDirectory, jobId, input);
-            console.info(JSON.stringify({ event: "backtest_job_queued", jobId }));
+            log("info", "backtest_job_queued", {
+              requestId,
+              jobId,
+              dataset: input.dataset,
+              strategyEnabled: Boolean(input.strategy),
+              indicatorCount: Object.values(input.indicators).reduce((count, ids) => count + ids.length, 0),
+              inputBytes: inputSize,
+              queueDepth: countActiveJobs(backtestDatabasePath),
+            });
+            const publishStartedAt = performance.now();
             try {
               await publishJob(jobId);
-            } catch {
+              log("info", "backtest_job_published", {
+                requestId,
+                jobId,
+                durationMs: durationSince(publishStartedAt),
+              });
+            } catch (error) {
               failJob(backtestDatabasePath, jobId, "Unable to publish the backtest job.");
               await removeJobInput(jobsDirectory, jobId);
-              console.error(JSON.stringify({ event: "backtest_job_publish_failed", jobId }));
+              log("error", "backtest_job_publish_failed", {
+                requestId,
+                jobId,
+                durationMs: durationSince(publishStartedAt),
+                ...errorFields(error),
+              });
               throw new BacktestRequestError("Backtest queue is unavailable.", 503);
             }
             return Response.json({
@@ -275,9 +329,22 @@ export function createApiServer(options: ApiServerOptions = {}) {
             dataset: backtestRequest.dataset,
             indicators: backtestRequest.indicators,
           };
+          log("info", "backtest_sync_started", {
+            requestId,
+            dataset: backtestRequest.dataset,
+            indicatorCount: Object.values(backtestRequest.indicators).reduce((count, ids) => count + ids.length, 0),
+          });
+          const backtestStartedAt = performance.now();
           const result = await (options.runBacktest ?? runBacktest)({
             datasetPath: resolve(datasetDir, `${backtestRequest.dataset}.parquet`),
             config,
+          });
+          log("info", "backtest_sync_completed", {
+            requestId,
+            dataset: backtestRequest.dataset,
+            durationMs: durationSince(backtestStartedAt),
+            indicatorCount: result.indicators.length,
+            decisionCount: result.decisions.length,
           });
           return Response.json({
             id: result.id,
@@ -298,9 +365,20 @@ export function createApiServer(options: ApiServerOptions = {}) {
           });
         } catch (error) {
           if (error instanceof BacktestRequestError) {
+            log("warn", "backtest_request_rejected", {
+              requestId,
+              httpStatus: error.status,
+              durationMs: durationSince(requestStartedAt),
+              ...errorFields(error),
+            });
             return Response.json({ error: error.message }, { status: error.status });
           }
-          console.error(JSON.stringify({ event: "backtest_request_failed" }));
+          log("error", "backtest_request_failed", {
+            requestId,
+            httpStatus: 500,
+            durationMs: durationSince(requestStartedAt),
+            ...errorFields(error),
+          });
           return Response.json({ error: "Failed to run backtest" }, { status: 500 });
         }
       }
@@ -343,8 +421,7 @@ export function createApiServer(options: ApiServerOptions = {}) {
           headers: { "Cache-Control": "no-store" },
         });
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error("Failed to load dataset catalog:", message);
+        log("error", "backtest_dataset_catalog_load_failed", errorFields(error));
         return Response.json({ error: "Failed to load dataset catalog" }, { status: 500 });
       }
     },
@@ -361,18 +438,41 @@ export function createApiServer(options: ApiServerOptions = {}) {
       }
       const jobId = match[1]!;
       const action = match[2]!;
+      const actionStartedAt = performance.now();
       try {
         if (action === "claim" && request.method === "POST") {
           const input = await claimJob(backtestDatabasePath, jobId);
-          return input
-            ? Response.json({ input }, { headers: { "Cache-Control": "no-store" } })
-            : Response.json({ error: "Job is not claimable." }, { status: 409 });
+          if (!input) {
+            log("warn", "backtest_job_claim_rejected", {
+              jobId,
+              httpStatus: 409,
+              durationMs: durationSince(actionStartedAt),
+            });
+            return Response.json({ error: "Job is not claimable." }, { status: 409 });
+          }
+          log("info", "backtest_job_claimed", {
+            jobId,
+            dataset: input.dataset,
+            strategyEnabled: Boolean(input.strategy),
+            indicatorCount: Object.values(input.indicators).reduce((count, ids) => count + ids.length, 0),
+            inputBytes: Buffer.byteLength(JSON.stringify(input)),
+            durationMs: durationSince(actionStartedAt),
+          });
+          return Response.json({ input }, { headers: { "Cache-Control": "no-store" } });
         }
         if (action === "result" && request.method === "POST") {
           let value: unknown;
+          let compressedBytes: number | undefined;
+          let expandedBytes: number | undefined;
           const contentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
           if (contentType === "application/gzip") {
             const compressed = await readRequestBytes(request, MAX_JOB_RESULT_BYTES);
+            compressedBytes = compressed.byteLength;
+            log("info", "backtest_job_result_received", {
+              jobId,
+              contentType,
+              compressedBytes,
+            });
             let expanded: Buffer;
             try {
               expanded = gunzipSync(compressed, { maxOutputLength: MAX_JOB_RESULT_EXPANDED_BYTES });
@@ -385,21 +485,55 @@ export function createApiServer(options: ApiServerOptions = {}) {
             } catch {
               throw new TypeError("Worker artifact is not valid JSON.");
             }
+            expandedBytes = expanded.byteLength;
           } else {
             value = await readRequestJson(request, MAX_JOB_RESULT_BYTES);
+            expandedBytes = Buffer.byteLength(JSON.stringify(value));
+            log("info", "backtest_job_result_received", {
+              jobId,
+              contentType: contentType ?? "unknown",
+              artifactBytes: expandedBytes,
+            });
           }
+          log("info", "backtest_job_result_decoded", {
+            jobId,
+            ...(compressedBytes !== undefined ? { compressedBytes } : {}),
+            ...(expandedBytes !== undefined ? { expandedBytes } : {}),
+            durationMs: durationSince(actionStartedAt),
+          });
           const input = await readJobInput(backtestDatabasePath, jobId);
           if (!input) return Response.json({ error: "Job is not running." }, { status: 409 });
           const datasetPath = resolve(datasetDir, `${input.dataset}.parquet`);
+          const datasetLoadStartedAt = performance.now();
           const datasetHash = await hashFile(datasetPath);
           const candles = await (options.loadCandles ?? loadDatasetCandles)(datasetPath);
           if (await hashFile(datasetPath) !== datasetHash) {
             throw new TypeError("The authorized dataset changed while the artifact was being validated.");
           }
+          log("info", "backtest_job_dataset_rebuilt", {
+            jobId,
+            timeframeCandleCounts: Object.fromEntries(
+              Object.entries(candles).map(([timeframe, bars]) => [timeframe, bars.length]),
+            ),
+            durationMs: durationSince(datasetLoadStartedAt),
+          });
+          const validationStartedAt = performance.now();
           const result = validateWorkerResult(value, input, datasetHash, datasetPath, candles);
+          const validationDurationMs = durationSince(validationStartedAt);
+          const persistenceStartedAt = performance.now();
           const job = await finishJob(backtestDatabasePath, jobId, datasetPath, result);
           if (!job) return Response.json({ error: "Job not found." }, { status: 404 });
           await removeJobInput(jobsDirectory, jobId);
+          log("info", "backtest_job_result_accepted", {
+            jobId,
+            artifactBytes: expandedBytes,
+            compressedBytes,
+            indicatorCount: result.indicators.length,
+            decisionCount: result.decisions.length,
+            validationDurationMs,
+            persistenceDurationMs: durationSince(persistenceStartedAt),
+            totalDurationMs: durationSince(actionStartedAt),
+          });
           return Response.json({ job }, { headers: { "Cache-Control": "no-store" } });
         }
         if (action === "fail" && request.method === "POST") {
@@ -410,19 +544,38 @@ export function createApiServer(options: ApiServerOptions = {}) {
           const job = failJob(backtestDatabasePath, jobId, message);
           if (!job) return Response.json({ error: "Job not found." }, { status: 404 });
           await removeJobInput(jobsDirectory, jobId);
+          log("error", "backtest_job_failure_recorded", {
+            jobId,
+            failure: safeLogText(message, 300),
+            durationMs: durationSince(actionStartedAt),
+          });
           return Response.json({ job }, { headers: { "Cache-Control": "no-store" } });
         }
+        log("warn", "backtest_job_internal_request_rejected", {
+          jobId,
+          action,
+          method: request.method,
+          httpStatus: 405,
+          durationMs: durationSince(actionStartedAt),
+        });
         return Response.json({ error: "Method not allowed" }, { status: 405 });
       } catch (error) {
-        console.error(JSON.stringify({ event: "backtest_job_internal_request_failed", jobId, action }));
+        const httpStatus = error instanceof BacktestRequestError
+          ? error.status
+          : error instanceof RangeError
+          ? 413
+          : error instanceof TypeError
+          ? 422
+          : 500;
+        log("error", "backtest_job_internal_request_failed", {
+          jobId,
+          action,
+          httpStatus,
+          durationMs: durationSince(actionStartedAt),
+          ...errorFields(error),
+        });
         return Response.json({ error: "Invalid or unavailable job payload." }, {
-          status: error instanceof BacktestRequestError
-            ? error.status
-            : error instanceof RangeError
-            ? 413
-            : error instanceof TypeError
-            ? 422
-            : 500,
+          status: httpStatus,
         });
       }
     },
@@ -690,5 +843,10 @@ function validateWorkerResult(
 
 if (import.meta.main) {
   const server = createApiServer();
-  console.log(`Strategy Lab engine API listening on http://${server.hostname}:${server.port}`);
+  log("info", "strategy_engine_ready", {
+    hostname: server.hostname,
+    port: server.port,
+    internalPort: server.internalServer?.port,
+    queueLimit: JOBS_MAX_IN_FLIGHT,
+  });
 }

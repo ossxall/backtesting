@@ -28,31 +28,97 @@ export interface RunBacktestOptions {
   indicatorImplementations?: ReadonlyMap<string, IndicatorModule>;
   strategyImplementation?: StrategyRuleDefinition;
   strategySourceHash?: string;
+  onProgress?: (event: BacktestProgressEvent) => void;
+}
+
+export type BacktestPhase =
+  | "validate_config"
+  | "hash_dataset"
+  | "read_dataset"
+  | "verify_dataset"
+  | "resample_candles"
+  | "prepare_strategy"
+  | "run_indicators"
+  | "evaluate_strategy"
+  | "build_identity"
+  | "build_result";
+
+export type BacktestProgressEvent = {
+  phase: BacktestPhase;
+  status: "started" | "completed" | "failed";
+  durationMs?: number;
+};
+
+async function runPhase<T>(
+  phase: BacktestPhase,
+  action: () => T | Promise<T>,
+  onProgress?: (event: BacktestProgressEvent) => void,
+): Promise<T> {
+  const startedAt = performance.now();
+  const report = (event: BacktestProgressEvent) => {
+    try {
+      onProgress?.(event);
+    } catch {
+      // Observability must not affect backtest behavior.
+    }
+  };
+  try {
+    report({ phase, status: "started" });
+    const result = await action();
+    report({
+      phase,
+      status: "completed",
+      durationMs: Math.round(performance.now() - startedAt),
+    });
+    return result;
+  } catch (error) {
+    report({
+      phase,
+      status: "failed",
+      durationMs: Math.round(performance.now() - startedAt),
+    });
+    throw error;
+  }
 }
 
 export async function calculateBacktest(options: RunBacktestOptions): Promise<BacktestResult> {
-  const config = options.config ?? {};
-  assertSerializableConfig(config);
-  const datasetHash = await hashFile(options.datasetPath);
-  const candles1m = await readParquetCandles(options.datasetPath);
-  if (await hashFile(options.datasetPath) !== datasetHash) {
-    throw new Error("The input dataset changed while the backtest was being calculated.");
-  }
-  const candles = Object.fromEntries(
-    TIMEFRAMES.map((timeframe) => [
-      timeframe,
-      timeframe === "1m" ? candles1m : resampleCandles(candles1m, timeframe),
-    ]),
-  ) as Record<(typeof TIMEFRAMES)[number], Candle[]>;
-  const strategy = await prepareStrategy(
+  const progress = options.onProgress;
+  const config = await runPhase("validate_config", () => {
+    const value = options.config ?? {};
+    assertSerializableConfig(value);
+    return value;
+  }, progress);
+  const datasetHash = await runPhase("hash_dataset", () => hashFile(options.datasetPath), progress);
+  const candles1m = await runPhase("read_dataset", () => readParquetCandles(options.datasetPath), progress);
+  await runPhase("verify_dataset", async () => {
+    if (await hashFile(options.datasetPath) !== datasetHash) {
+      throw new Error("The input dataset changed while the backtest was being calculated.");
+    }
+  }, progress);
+  const candles = await runPhase("resample_candles", () =>
+    Object.fromEntries(
+      TIMEFRAMES.map((timeframe) => [
+        timeframe,
+        timeframe === "1m" ? candles1m : resampleCandles(candles1m, timeframe),
+      ]),
+    ) as Record<(typeof TIMEFRAMES)[number], Candle[]>, progress);
+  const strategy = await runPhase("prepare_strategy", () => prepareStrategy(
     config,
     options.strategyImplementation,
     options.strategySourceHash,
+  ), progress);
+  const indicators = await runPhase(
+    "run_indicators",
+    () => runIndicators(candles, config, options.indicatorImplementations),
+    progress,
   );
-  const indicators = await runIndicators(candles, config, options.indicatorImplementations);
-  const decisions = await evaluateStrategy(candles, indicators, strategy);
+  const decisions = await runPhase(
+    "evaluate_strategy",
+    () => evaluateStrategy(candles, indicators, strategy),
+    progress,
+  );
 
-  const identity = {
+  const identity = await runPhase("build_identity", () => ({
     datasetHash,
     ...(options.strategySourceHash ? { strategyHash: options.strategySourceHash } : {}),
     config,
@@ -70,8 +136,8 @@ export async function calculateBacktest(options: RunBacktestOptions): Promise<Ba
       weeklyAnchor: "Monday",
       incomplete: "discard",
     },
-  };
-  return {
+  }), progress);
+  return runPhase("build_result", () => ({
     id: sha256(canonicalJson(identity)),
     createdAt: new Date().toISOString(),
     datasetPath: options.datasetPath,
@@ -80,7 +146,7 @@ export async function calculateBacktest(options: RunBacktestOptions): Promise<Ba
     candles,
     indicators,
     decisions,
-  };
+  }), progress);
 }
 
 export async function runBacktest(options: RunBacktestOptions): Promise<BacktestResult> {

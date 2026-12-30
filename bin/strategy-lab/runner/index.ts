@@ -27,9 +27,180 @@ const DEFAULT_DATASET_DIR = resolve(import.meta.dir, "../engine/dataset");
 const DEFAULT_WORK_DIRECTORY = "/var/tmp/strategy-backtest-jobs";
 const WORKER_TIMEOUT_MS = 30 * 60_000;
 const ACK_WAIT_MS = WORKER_TIMEOUT_MS + 15 * 60_000;
+const WORKER_PHASES = new Set([
+  "startup",
+  "load_input",
+  "load_indicators",
+  "load_strategy",
+  "validate_config",
+  "hash_dataset",
+  "read_dataset",
+  "verify_dataset",
+  "resample_candles",
+  "prepare_strategy",
+  "run_indicators",
+  "evaluate_strategy",
+  "build_identity",
+  "build_result",
+  "serialize_artifact",
+  "compress_artifact",
+  "write_artifact",
+]);
+const WORKER_ERROR_TYPES = new Set([
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "ReferenceError",
+  "URIError",
+  "EvalError",
+  "UnknownError",
+]);
+
+type LogLevel = "info" | "warn" | "error";
+type LogFields = Record<string, string | number | boolean | null | undefined>;
+
+function log(level: LogLevel, event: string, fields: LogFields = {}): void {
+  console[level](JSON.stringify({
+    timestamp: new Date().toISOString(),
+    service: "strategy-runner",
+    event,
+    ...fields,
+  }));
+}
+
+function safeText(value: string, maxLength = 1_000): string {
+  return value
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, "[redacted-url]")
+    .replace(/[\r\n\t]+/g, " ")
+    .slice(0, maxLength);
+}
+
+class DockerCommandError extends Error {
+  constructor(
+    message: string,
+    readonly details: {
+      exitCode?: number | null;
+      signal?: NodeJS.Signals | null;
+      timedOut?: boolean;
+      stderr?: string;
+      spawnErrorCode?: string;
+    } = {},
+  ) {
+    super(message);
+    this.name = "DockerCommandError";
+  }
+}
+
+function errorFields(error: unknown): LogFields {
+  if (error instanceof DockerCommandError) {
+    return {
+      errorType: error.name,
+      errorMessage: safeText(error.message, 300),
+      ...(error.details.exitCode !== undefined ? { exitCode: error.details.exitCode } : {}),
+      ...(error.details.signal ? { signal: error.details.signal } : {}),
+      ...(error.details.timedOut ? { timedOut: true } : {}),
+      ...(error.details.spawnErrorCode ? { spawnErrorCode: error.details.spawnErrorCode } : {}),
+      ...(error.details.stderr ? { dockerStderr: safeText(error.details.stderr) } : {}),
+    };
+  }
+  if (error instanceof Error) {
+    return {
+      errorType: safeText(error.name || "Error", 80),
+      errorMessage: safeText(error.message || "Unknown error.", 500),
+    };
+  }
+  return { errorType: "UnknownError", errorMessage: "Unknown error." };
+}
+
+export class WorkerProgressParser {
+  private pending = "";
+  private lastFailure?: { phase: string; errorType: string };
+
+  constructor(private readonly jobId: string) {}
+
+  get failure(): { phase: string; errorType: string } | undefined {
+    return this.lastFailure;
+  }
+
+  push(chunk: Buffer): void {
+    this.pending += chunk.toString("utf8");
+    if (this.pending.length > 4_096 && !this.pending.includes("\n")) {
+      this.pending = "";
+      return;
+    }
+    let newline = this.pending.indexOf("\n");
+    while (newline >= 0) {
+      const line = this.pending.slice(0, newline);
+      this.pending = this.pending.slice(newline + 1);
+      this.parseLine(line);
+      newline = this.pending.indexOf("\n");
+    }
+    if (this.pending.length > 4_096) this.pending = "";
+  }
+
+  finish(): void {
+    if (this.pending) this.parseLine(this.pending);
+    this.pending = "";
+  }
+
+  private parseLine(line: string): void {
+    if (line.length === 0 || line.length > 4_096) return;
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!isRecord(value) || value.jobId !== this.jobId) return;
+    const phase = value.phase;
+    if (typeof phase !== "string" || !WORKER_PHASES.has(phase)) return;
+
+    if (value.event === "backtest_worker_phase") {
+      if (value.status !== "started" && value.status !== "completed" && value.status !== "failed") return;
+      const durationMs = value.durationMs;
+      if (
+        durationMs !== undefined &&
+        (typeof durationMs !== "number" || !Number.isSafeInteger(durationMs) || durationMs < 0)
+      ) return;
+      const errorType = value.errorType;
+      if (errorType !== undefined && (typeof errorType !== "string" || !WORKER_ERROR_TYPES.has(errorType))) {
+        return;
+      }
+      if (value.status === "failed" && typeof errorType === "string") {
+        this.lastFailure = { phase, errorType };
+      }
+      log(value.status === "failed" ? "warn" : "info", "backtest_worker_phase", {
+        jobId: this.jobId,
+        phase,
+        status: value.status,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(errorType ? { workerErrorType: errorType } : {}),
+      });
+      return;
+    }
+
+    if (
+      value.event === "backtest_worker_failed" &&
+      typeof value.errorType === "string" &&
+      WORKER_ERROR_TYPES.has(value.errorType)
+    ) {
+      this.lastFailure = { phase, errorType: value.errorType };
+      log("error", "backtest_worker_failed", {
+        jobId: this.jobId,
+        phase,
+        workerErrorType: value.errorType,
+      });
+    }
+  }
+}
 
 class WorkerExecutionError extends Error {
-  constructor(readonly reason: "timeout" | "oom" | "worker_error") {
+  constructor(
+    readonly reason: "timeout" | "oom" | "worker_error",
+    readonly details: LogFields = {},
+  ) {
     super(reason);
   }
 }
@@ -47,7 +218,12 @@ type RunnerOptions = {
 function command(
   executable: string,
   args: string[],
-  options: { timeoutMs?: number } = {},
+  options: {
+    timeoutMs?: number;
+    captureOutput?: boolean;
+    onStdoutChunk?: (chunk: Buffer) => void;
+    onStderrChunk?: (chunk: Buffer) => void;
+  } = {},
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(executable, args, { stdio: ["ignore", "pipe", "pipe"], shell: false });
@@ -65,23 +241,49 @@ function command(
       : undefined;
     child.stdout.on("data", (chunk: Buffer) => {
       stdoutBytes += chunk.length;
-      if (stdoutBytes <= 16_384) stdout.push(chunk);
+      if (options.captureOutput !== false && stdoutBytes <= 16_384) stdout.push(chunk);
+      try {
+        options.onStdoutChunk?.(chunk);
+      } catch {
+        // Diagnostics must not interrupt or block the worker process.
+      }
     });
     child.stderr.on("data", (chunk: Buffer) => {
       stderrBytes += chunk.length;
-      if (stderrBytes <= 16_384) stderr.push(chunk);
+      if (options.captureOutput !== false && stderrBytes <= 16_384) stderr.push(chunk);
+      try {
+        options.onStderrChunk?.(chunk);
+      } catch {
+        // Diagnostics must not interrupt or block the worker process.
+      }
     });
     child.once("error", (error) => {
       if (timer) clearTimeout(timer);
-      reject(error);
+      reject(new DockerCommandError("Could not start Docker CLI.", {
+        spawnErrorCode: (error as NodeJS.ErrnoException).code,
+      }));
     });
-    child.once("close", (code) => {
+    child.once("close", (code, signal) => {
       if (timer) clearTimeout(timer);
-      if (timedOut) return reject(new Error("Command timed out."));
-      if (code !== 0) return reject(new Error(`Command exited with status ${code}.`));
+      const stderrText = Buffer.concat(stderr).toString("utf8");
+      if (timedOut) {
+        return reject(new DockerCommandError("Docker command timed out.", {
+          exitCode: code,
+          signal,
+          timedOut: true,
+          ...(stderrText ? { stderr: stderrText } : {}),
+        }));
+      }
+      if (code !== 0) {
+        return reject(new DockerCommandError(`Docker command exited with status ${code}.`, {
+          exitCode: code,
+          signal,
+          ...(stderrText ? { stderr: stderrText } : {}),
+        }));
+      }
       resolvePromise({
         stdout: Buffer.concat(stdout).toString("utf8"),
-        stderr: Buffer.concat(stderr).toString("utf8"),
+        stderr: stderrText,
       });
     });
   });
@@ -100,11 +302,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function safeErrorMessage(error: unknown): string {
   if (!(error instanceof Error)) return "Unknown startup error.";
-  const message = error.message.replace(
-    /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi,
-    "[redacted-url]",
-  );
-  return (message || error.name).slice(0, 300);
+  return safeText(error.message || error.name, 300);
 }
 
 async function ensureRuntime(docker: string): Promise<void> {
@@ -212,6 +410,7 @@ async function runWorker(
   jobId: string,
   workDirectory: string,
 ): Promise<Uint8Array> {
+  const startedAt = performance.now();
   const jobDirectory = join(workDirectory, jobId);
   const inputPath = join(jobDirectory, "input.json");
   const outputDirectory = join(jobDirectory, "output");
@@ -238,6 +437,7 @@ async function runWorker(
     "--user", `${uid}:${gid}`,
     "--env", "HOME=/tmp",
     "--env", "TMPDIR=/tmp",
+    "--env", `BACKTEST_JOB_ID=${jobId}`,
     "--read-only",
     "--cap-drop=ALL",
     "--security-opt=no-new-privileges",
@@ -252,25 +452,67 @@ async function runWorker(
     "--mount", `type=bind,src=${datasetPath},dst=/data/dataset.parquet,readonly`,
     image,
   ];
+  const stdoutProgress = new WorkerProgressParser(jobId);
+  const stderrProgress = new WorkerProgressParser(jobId);
   try {
     try {
-      await command(docker, args, { timeoutMs: WORKER_TIMEOUT_MS });
+      log("info", "backtest_worker_started", {
+        jobId,
+        memoryLimitBytes: 1_073_741_824,
+        cpuLimit: 1,
+        pidsLimit: 64,
+        timeoutMs: WORKER_TIMEOUT_MS,
+      });
+      await command(docker, args, {
+        timeoutMs: WORKER_TIMEOUT_MS,
+        captureOutput: false,
+        onStdoutChunk: (chunk) => stdoutProgress.push(chunk),
+        onStderrChunk: (chunk) => stderrProgress.push(chunk),
+      });
+      stdoutProgress.finish();
+      stderrProgress.finish();
     } catch (error) {
-      const oom = await command(docker, [
+      stdoutProgress.finish();
+      stderrProgress.finish();
+      const state: { OOMKilled?: boolean; ExitCode?: number; Error?: string } = await command(docker, [
         "inspect",
         containerName,
         "--format",
-        "{{.State.OOMKilled}}",
+        "{{json .State}}",
       ], { timeoutMs: 5_000 })
-        .then(({ stdout }) => stdout.trim() === "true")
-        .catch(() => false);
-      const reason = error instanceof Error && error.message === "Command timed out."
+        .then(({ stdout }) => JSON.parse(stdout) as { OOMKilled?: boolean; ExitCode?: number; Error?: string })
+        .catch(() => ({}));
+      const timedOut = error instanceof DockerCommandError && error.details.timedOut === true;
+      const oomKilled = state.OOMKilled === true;
+      const reason = timedOut
         ? "timeout"
-        : oom
+        : oomKilled
         ? "oom"
         : "worker_error";
-      throw new WorkerExecutionError(reason);
+      const diagnostics: LogFields = {
+        durationMs: Math.round(performance.now() - startedAt),
+        oomKilled,
+        ...(Number.isInteger(state.ExitCode) ? { exitCode: state.ExitCode } : {}),
+        ...(state.Error ? { containerError: safeText(state.Error, 500) } : {}),
+        ...(stdoutProgress.failure ?? stderrProgress.failure
+          ? {
+            workerPhase: (stdoutProgress.failure ?? stderrProgress.failure)!.phase,
+            workerErrorType: (stdoutProgress.failure ?? stderrProgress.failure)!.errorType,
+          }
+          : {}),
+        ...errorFields(error),
+      };
+      log("error", "backtest_worker_execution_failed", {
+        jobId,
+        failureReason: reason,
+        ...diagnostics,
+      });
+      throw new WorkerExecutionError(reason, diagnostics);
     }
+    log("info", "backtest_worker_execution_succeeded", {
+      jobId,
+      durationMs: Math.round(performance.now() - startedAt),
+    });
     await command(docker, [
       "cp",
       `${containerName}:/output/result.json.gz`,
@@ -280,29 +522,50 @@ async function runWorker(
     if (!stat.isFile() || stat.size > MAX_JOB_RESULT_BYTES) {
       throw new RangeError("Worker artifact is missing or exceeds the size limit.");
     }
-    return await readFile(outputPath);
+    const artifact = await readFile(outputPath);
+    log("info", "backtest_worker_artifact_collected", {
+      jobId,
+      artifactBytes: artifact.byteLength,
+      totalDurationMs: Math.round(performance.now() - startedAt),
+    });
+    return artifact;
   } finally {
-    await command(docker, ["rm", "--force", containerName], { timeoutMs: 10_000 }).catch(() => {});
-    await rm(jobDirectory, { recursive: true, force: true });
+    await command(docker, ["rm", "--force", containerName], { timeoutMs: 10_000 }).catch((error) => {
+      log("warn", "backtest_worker_container_cleanup_failed", {
+        jobId,
+        ...errorFields(error),
+      });
+    });
+    await rm(jobDirectory, { recursive: true, force: true }).catch((error) => {
+      log("warn", "backtest_worker_workspace_cleanup_failed", {
+        jobId,
+        ...errorFields(error),
+      });
+    });
   }
 }
 
-async function cleanAbandonedContainers(docker: string): Promise<void> {
+async function cleanAbandonedContainers(docker: string): Promise<number> {
   const { stdout } = await command(docker, [
     "ps", "-aq", "--filter", "label=backtest-job=true",
   ], { timeoutMs: 10_000 });
-  for (const id of stdout.split(/\s+/).filter((value) => /^[a-f0-9]{12,64}$/i.test(value))) {
+  const ids = stdout.split(/\s+/).filter((value) => /^[a-f0-9]{12,64}$/i.test(value));
+  for (const id of ids) {
     await command(docker, ["rm", "--force", id], { timeoutMs: 10_000 }).catch(() => {});
   }
+  return ids.length;
 }
 
-async function cleanAbandonedWorkspaces(workDirectory: string): Promise<void> {
+async function cleanAbandonedWorkspaces(workDirectory: string): Promise<number> {
   const entries = await readdir(workDirectory, { withFileTypes: true });
+  let removed = 0;
   for (const entry of entries) {
     if (entry.isDirectory() && JOB_ID_PATTERN.test(entry.name)) {
       await rm(join(workDirectory, entry.name), { recursive: true, force: true });
+      removed += 1;
     }
   }
+  return removed;
 }
 
 export function createRunner(options: RunnerOptions = {}) {
@@ -320,6 +583,7 @@ export function createRunner(options: RunnerOptions = {}) {
   let checkingHealth = false;
   let stopping = false;
   let workerFailed = false;
+  let lastHealthFailure = "";
 
   async function processMessage(message: JsMsg | null) {
     if (!message) return;
@@ -328,15 +592,25 @@ export function createRunner(options: RunnerOptions = {}) {
       message.ack();
       return;
     }
+    const startedAt = performance.now();
+    const deliveryCount = message.info.deliveryCount;
     try {
       const claimResponse = await postInternal(internalUrl, jobId, "claim");
       if (claimResponse.status === 409 || claimResponse.status === 404) {
+        log("info", "backtest_job_claim_skipped", {
+          jobId,
+          httpStatus: claimResponse.status,
+          deliveryCount,
+        });
         message.ack();
         return;
       }
       if (!claimResponse.ok) {
         if (claimResponse.status >= 400 && claimResponse.status < 500) {
-          await failMessage(message, jobId, "Queued backtest job input is invalid.");
+          await failMessage(message, jobId, "Queued backtest job input is invalid.", deliveryCount, {
+            failureReason: "invalid_job_input",
+            httpStatus: claimResponse.status,
+          });
           return;
         }
         throw new Error("Engine did not provide the queued job.");
@@ -344,24 +618,49 @@ export function createRunner(options: RunnerOptions = {}) {
       const claim: unknown = await claimResponse.json();
       if (!isRecord(claim) || !isRecord(claim.input)) throw new TypeError("Invalid job claim response.");
       const input = claim.input as unknown as JobInput;
-      console.info(JSON.stringify({ event: "backtest_job_started", jobId }));
+      const inputBytes = Buffer.byteLength(JSON.stringify(input));
+      const indicatorCount = Object.values(input.indicators).reduce((count, ids) => count + ids.length, 0);
+      log("info", "backtest_job_started", {
+        jobId,
+        deliveryCount,
+        dataset: input.dataset,
+        strategyEnabled: Boolean(input.strategy),
+        indicatorCount,
+        inputBytes,
+      });
       const datasetPath = await prepareDatasetPath(datasetDirectory, input.dataset);
+      log("info", "backtest_dataset_resolved", { jobId, dataset: input.dataset });
       let artifact: Uint8Array;
       try {
         artifact = await runWorker(docker, image, datasetPath, input, jobId, workDirectory);
       } catch (error) {
         const reason = error instanceof WorkerExecutionError ? error.reason : "worker_error";
-        const messageText = reason === "timeout"
+        const diagnostics = error instanceof WorkerExecutionError
+          ? error.details
+          : errorFields(error);
+        const messageText = reason === "worker_error" &&
+            typeof diagnostics.workerPhase === "string" &&
+            typeof diagnostics.workerErrorType === "string"
+          ? `Backtest failed during ${diagnostics.workerPhase} (${diagnostics.workerErrorType}).`
+          : reason === "timeout"
           ? "Backtest exceeded the worker time limit."
           : reason === "oom"
           ? "Backtest exceeded the worker memory limit."
           : "Isolated worker execution failed.";
-        await failMessage(message, jobId, messageText);
+        await failMessage(message, jobId, messageText, deliveryCount, {
+          failureReason: reason,
+          ...diagnostics,
+        });
         return;
       }
       if (artifact.byteLength > MAX_JOB_RESULT_BYTES) {
         throw new RangeError("Worker artifact exceeds the result size limit.");
       }
+      const transferStartedAt = performance.now();
+      log("info", "backtest_result_transfer_started", {
+        jobId,
+        artifactBytes: artifact.byteLength,
+      });
       const resultResponse = await postInternal(
         internalUrl,
         jobId,
@@ -371,22 +670,43 @@ export function createRunner(options: RunnerOptions = {}) {
       );
       if (!resultResponse.ok) {
         if (resultResponse.status >= 400 && resultResponse.status < 500) {
-          await failMessage(message, jobId, "Worker returned an invalid result artifact.");
+          await failMessage(message, jobId, "Worker returned an invalid result artifact.", deliveryCount, {
+            failureReason: "invalid_result_artifact",
+            httpStatus: resultResponse.status,
+          });
           return;
         }
         throw new Error("Engine did not accept the worker artifact.");
       }
       message.ack();
-      console.info(JSON.stringify({ event: "backtest_job_completed", jobId }));
+      log("info", "backtest_result_transfer_completed", {
+        jobId,
+        durationMs: Math.round(performance.now() - transferStartedAt),
+        artifactBytes: artifact.byteLength,
+      });
+      log("info", "backtest_job_completed", {
+        jobId,
+        deliveryCount,
+        durationMs: Math.round(performance.now() - startedAt),
+        artifactBytes: artifact.byteLength,
+      });
     } catch (error) {
-      const deliveryCount = message.info.deliveryCount;
       const publicError = error instanceof RangeError || error instanceof TypeError
-        ? error.message.slice(0, 300)
+        ? safeText(error.message, 300)
         : "Isolated worker failed.";
       if (error instanceof RangeError || error instanceof TypeError) {
-        await failMessage(message, jobId, publicError, deliveryCount);
+        await failMessage(message, jobId, publicError, deliveryCount, {
+          failureReason: "invalid_or_oversized_job",
+          ...errorFields(error),
+        });
       } else {
-        console.warn(JSON.stringify({ event: "backtest_job_retry", jobId, deliveryCount }));
+        log("warn", "backtest_job_retry", {
+          jobId,
+          deliveryCount,
+          retryDelayMs: RETRY_DELAY_MS,
+          durationMs: Math.round(performance.now() - startedAt),
+          ...errorFields(error),
+        });
         message.nak(RETRY_DELAY_MS);
       }
     }
@@ -397,22 +717,38 @@ export function createRunner(options: RunnerOptions = {}) {
     jobId: string,
     error: string,
     deliveryCount = message.info.deliveryCount,
+    diagnostics: LogFields = {},
   ): Promise<void> {
+    let postError: unknown;
     const failureResponse = await postInternal(
       internalUrl,
       jobId,
       "fail",
       JSON.stringify({ error }),
-    ).catch(() => null);
+    ).catch((caught) => {
+      postError = caught;
+      return null;
+    });
     if (
       !failureResponse ||
       (!failureResponse.ok && failureResponse.status !== 404 && failureResponse.status !== 409)
     ) {
+      log("warn", "backtest_job_failure_report_retry", {
+        jobId,
+        deliveryCount,
+        ...(failureResponse ? { httpStatus: failureResponse.status } : {}),
+        ...(postError ? errorFields(postError) : {}),
+      });
       message.nak(RETRY_DELAY_MS);
       return;
     }
     message.ack();
-    console.error(JSON.stringify({ event: "backtest_job_failed", jobId, deliveryCount }));
+    log("error", "backtest_job_failed", {
+      jobId,
+      deliveryCount,
+      failure: safeText(error, 300),
+      ...diagnostics,
+    });
   }
 
   function copyArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -424,26 +760,49 @@ export function createRunner(options: RunnerOptions = {}) {
   async function start(): Promise<void> {
     await mkdir(workDirectory, { recursive: true, mode: 0o700 });
     await chmod(workDirectory, 0o700);
-    await cleanAbandonedWorkspaces(workDirectory);
+    const removedWorkspaces = await cleanAbandonedWorkspaces(workDirectory);
     await ensureRuntime(docker);
     await ensureImage(docker, image);
-    await cleanAbandonedContainers(docker);
+    const removedContainers = await cleanAbandonedContainers(docker);
+    if (removedWorkspaces > 0 || removedContainers > 0) {
+      log("warn", "backtest_runner_stale_resources_cleaned", {
+        removedWorkspaces,
+        removedContainers,
+      });
+    }
     connection = await connect({ servers: natsUrl, timeout: 5_000 });
     await ensureJetStream(connection);
     const js = connection.jetstream();
     const consumer = await js.consumers.get(STREAM, DURABLE);
     ready = true;
+    log("info", "backtest_runner_ready", {
+      runtime: "runsc",
+      concurrency: 1,
+      workerTimeoutMs: WORKER_TIMEOUT_MS,
+    });
     healthTimer = setInterval(() => {
       if (checkingHealth || !connection || stopping || workerFailed) return;
       checkingHealth = true;
       void (async () => {
-        await ensureRuntime(docker);
-        await ensureImage(docker, image);
-        await connection!.flush();
-        if (!stopping && !workerFailed) ready = true;
-      })().catch(() => {
-        ready = false;
-      }).finally(() => {
+        try {
+          await ensureRuntime(docker);
+          await ensureImage(docker, image);
+          await connection!.flush();
+          if (!stopping && !workerFailed) ready = true;
+          if (lastHealthFailure) {
+            log("info", "backtest_runner_health_recovered");
+            lastHealthFailure = "";
+          }
+        } catch (error) {
+          ready = false;
+          const details = errorFields(error);
+          const failureKey = JSON.stringify(details);
+          if (failureKey !== lastHealthFailure) {
+            log("warn", "backtest_runner_health_check_failed", details);
+            lastHealthFailure = failureKey;
+          }
+        }
+      })().finally(() => {
         checkingHealth = false;
       });
     }, 15_000);
@@ -460,14 +819,14 @@ export function createRunner(options: RunnerOptions = {}) {
         }
       }
     })();
-    void workerLoop.catch(() => {
+    void workerLoop.catch((error) => {
       workerFailed = true;
       ready = false;
       if (healthTimer) clearInterval(healthTimer);
       healthServer?.close();
       void connection?.close();
       process.exitCode = 1;
-      console.error(JSON.stringify({ event: "backtest_runner_loop_failed" }));
+      log("error", "backtest_runner_loop_failed", errorFields(error));
     });
   }
 
@@ -492,6 +851,7 @@ export function createRunner(options: RunnerOptions = {}) {
   async function stop(): Promise<void> {
     stopping = true;
     ready = false;
+    log("info", "backtest_runner_stopping");
     if (healthTimer) clearInterval(healthTimer);
     healthServer?.close();
     await connection?.drain().catch(() => {});
@@ -505,10 +865,10 @@ if (import.meta.main) {
   const runner = createRunner();
   runner.listen();
   runner.start().catch((error) => {
-    console.error(JSON.stringify({
-      event: "backtest_runner_start_failed",
+    log("error", "backtest_runner_start_failed", {
       error: safeErrorMessage(error),
-    }));
+      ...errorFields(error),
+    });
     void runner.stop();
     process.exitCode = 1;
   });

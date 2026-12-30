@@ -103,6 +103,18 @@ consultas públicas siguen requiriendo el bearer de API.
 El consumidor no descarta mensajes por límite de entregas: los fallos transitorios
 se reintentan y los errores permanentes se registran como jobs fallidos.
 
+Los servicios escriben eventos JSON estructurados en el journal de systemd.
+Consulta el ciclo de los jobs y los motivos técnicos con:
+
+```sh
+sudo journalctl -u strategy-engine.service -u strategy-runner.service -f
+```
+
+El runner registra la fase del worker, su duración y la clase de error permitida;
+el engine registra cola, recepción/validación del artefacto, persistencia y
+reintentos. La salida libre y los mensajes/stack traces de estrategias e
+indicadores no se copian al journal.
+
 ## Límites y operación
 
 El runner aplica `runsc`, red deshabilitada, usuario no root, filesystem de solo
@@ -129,6 +141,7 @@ Comprueba periódicamente:
 - El health del runner devuelve `{"ready":true}` y la imagen por digest existe.
 - Los puertos NATS cliente/monitor siguen ligados a loopback y NATS no acepta
   payloads de jobs completos.
-- Los logs no contienen fuentes de estrategia, código de indicadores ni tokens.
+- Los logs no contienen fuentes de estrategia, código de indicadores ni tokens;
+  las fases del worker solo aceptan nombres y clases de error de una lista fija.
 - Un timeout, OOM, redelivery y reinicio limpian contenedor/workspace sin
   duplicar la identidad del resultado.

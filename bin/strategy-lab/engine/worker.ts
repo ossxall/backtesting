@@ -22,6 +22,50 @@ const INPUT_PATH = "/input/job.json";
 const DATASET_PATH = "/data/dataset.parquet";
 const OUTPUT_PATH = "/output/result.json";
 const CODE_DIR = "/tmp/backtest-code";
+const WORKER_JOB_ID = process.env.BACKTEST_JOB_ID ?? "unknown";
+let activeStage = "startup";
+
+function safeErrorType(error: unknown): string {
+  if (error instanceof SyntaxError) return "SyntaxError";
+  if (error instanceof TypeError) return "TypeError";
+  if (error instanceof RangeError) return "RangeError";
+  if (error instanceof ReferenceError) return "ReferenceError";
+  if (error instanceof URIError) return "URIError";
+  if (error instanceof EvalError) return "EvalError";
+  if (error instanceof Error) return "Error";
+  return "UnknownError";
+}
+
+function logWorkerEvent(
+  event: "backtest_worker_phase" | "backtest_worker_failed",
+  fields: Record<string, string | number>,
+): void {
+  // Only fixed phase names, status, duration, and built-in error class are logged.
+  console.info(JSON.stringify({ event, jobId: WORKER_JOB_ID, ...fields }));
+}
+
+async function runWorkerPhase<T>(phase: string, action: () => T | Promise<T>): Promise<T> {
+  activeStage = phase;
+  const startedAt = performance.now();
+  logWorkerEvent("backtest_worker_phase", { phase, status: "started" });
+  try {
+    const result = await action();
+    logWorkerEvent("backtest_worker_phase", {
+      phase,
+      status: "completed",
+      durationMs: Math.round(performance.now() - startedAt),
+    });
+    return result;
+  } catch (error) {
+    logWorkerEvent("backtest_worker_phase", {
+      phase,
+      status: "failed",
+      durationMs: Math.round(performance.now() - startedAt),
+      errorType: safeErrorType(error),
+    });
+    throw error;
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -132,8 +176,11 @@ async function loadStrategy(source: string): Promise<StrategyRuleDefinition> {
 }
 
 async function main(): Promise<void> {
-  const input = await loadInput();
-  const indicatorImplementations = await loadIndicators(input);
+  const input = await runWorkerPhase("load_input", loadInput);
+  const indicatorImplementations = await runWorkerPhase(
+    "load_indicators",
+    () => loadIndicators(input),
+  );
   let strategyImplementation: StrategyRuleDefinition | undefined;
   let strategySourceHash: string | undefined;
   const config: BacktestConfig = {
@@ -142,37 +189,58 @@ async function main(): Promise<void> {
   };
   if (input.strategy) {
     strategySourceHash = sha256(input.strategy.source);
-    strategyImplementation = await loadStrategy(input.strategy.source);
+    strategyImplementation = await runWorkerPhase(
+      "load_strategy",
+      () => loadStrategy(input.strategy!.source),
+    );
     config.strategy = {
       id: strategyImplementation.id,
       version: strategyImplementation.version,
     };
   }
 
-  const result: BacktestResult = await calculateBacktest({
-    datasetPath: DATASET_PATH,
-    config,
-    indicatorImplementations,
-    strategyImplementation,
-    strategySourceHash,
-  });
+  const result: BacktestResult = await runWorkerPhase("calculate_backtest", () =>
+    calculateBacktest({
+      datasetPath: DATASET_PATH,
+      config,
+      indicatorImplementations,
+      strategyImplementation,
+      strategySourceHash,
+      onProgress: ({ phase, status, durationMs }) => {
+        activeStage = phase;
+        const fields: Record<string, string | number> = { phase, status };
+        if (durationMs !== undefined) fields.durationMs = durationMs;
+        logWorkerEvent("backtest_worker_phase", fields);
+      },
+    }));
   // Candles are reproducible from the mounted dataset and are rebuilt by the
   // trusted API before persistence, keeping the artifact bounded for large sets.
   const { candles: _candles, ...artifact } = result;
-  const serialized = JSON.stringify(artifact);
-  if (!serialized || Buffer.byteLength(serialized) > MAX_JOB_RESULT_EXPANDED_BYTES) {
-    throw new RangeError("Backtest result exceeds the artifact size limit.");
-  }
-  const compressed = gzipSync(serialized, { level: 6 });
-  if (compressed.byteLength > MAX_JOB_RESULT_BYTES) {
-    throw new RangeError("Compressed backtest result exceeds the artifact size limit.");
-  }
-  await writeFile(`${OUTPUT_PATH}.gz`, compressed, { mode: 0o600 });
+  const serialized = await runWorkerPhase("serialize_artifact", () => {
+    const value = JSON.stringify(artifact);
+    if (!value || Buffer.byteLength(value) > MAX_JOB_RESULT_EXPANDED_BYTES) {
+      throw new RangeError("Backtest result exceeds the artifact size limit.");
+    }
+    return value;
+  });
+  const compressed = await runWorkerPhase("compress_artifact", () => {
+    const value = gzipSync(serialized, { level: 6 });
+    if (value.byteLength > MAX_JOB_RESULT_BYTES) {
+      throw new RangeError("Compressed backtest result exceeds the artifact size limit.");
+    }
+    return value;
+  });
+  await runWorkerPhase(
+    "write_artifact",
+    () => writeFile(`${OUTPUT_PATH}.gz`, compressed, { mode: 0o600 }),
+  );
 }
 
 main().catch((error: unknown) => {
-  // Do not echo submitted source or arbitrary worker values into container logs.
-  void error;
-  console.error("Backtest worker failed.");
+  // Do not echo submitted source, error messages, or stack traces into logs.
+  logWorkerEvent("backtest_worker_failed", {
+    phase: activeStage,
+    errorType: safeErrorType(error),
+  });
   process.exitCode = 1;
 });

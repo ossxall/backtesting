@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createApiServer, discoverDatasets } from "../server.ts";
 import { sha256 } from "./canonical.ts";
 import type { HttpFetch } from "./backtestRequest.ts";
@@ -221,6 +221,8 @@ describe("discoverDatasets", () => {
       port: 0,
       internalPort: 0,
       datasetDir,
+      runnerHealthUrl: "http://runner.test/health",
+      fetch: async () => Response.json({ ready: false }),
       runBacktest: async () => {
         executions += 1;
         throw new Error("must not execute");
@@ -308,6 +310,14 @@ describe("discoverDatasets", () => {
     await writeFile(join(datasetDir, "market-data.parquet"), "");
     const databasePath = join(root, "backtests.sqlite");
     const published: string[] = [];
+    const infoLogs: string[] = [];
+    const errorLogs: string[] = [];
+    const infoSpy = spyOn(console, "info").mockImplementation((message?: unknown) => {
+      if (typeof message === "string") infoLogs.push(message);
+    });
+    const errorSpy = spyOn(console, "error").mockImplementation((message?: unknown) => {
+      if (typeof message === "string") errorLogs.push(message);
+    });
     const server = createApiServer({
       port: 0,
       datasetDir,
@@ -384,6 +394,29 @@ describe("discoverDatasets", () => {
         body: JSON.stringify(artifact),
       });
       expect(resultResponse.status).toBe(200);
+      const loggedEvents = infoLogs.map((entry) => JSON.parse(entry) as Record<string, unknown>);
+      expect(loggedEvents).toContainEqual(expect.objectContaining({
+        service: "strategy-engine",
+        event: "backtest_job_queued",
+        jobId: queued.jobId,
+        strategyEnabled: true,
+      }));
+      expect(loggedEvents).toContainEqual(expect.objectContaining({
+        event: "backtest_job_claimed",
+        jobId: queued.jobId,
+      }));
+      expect(loggedEvents).toContainEqual(expect.objectContaining({
+        event: "backtest_job_result_accepted",
+        jobId: queued.jobId,
+      }));
+      expect(infoLogs.join("\n")).not.toContain("export const definition");
+      expect(errorLogs.map((entry) => JSON.parse(entry))).toContainEqual(expect.objectContaining({
+        event: "backtest_job_internal_request_failed",
+        jobId: queued.jobId,
+        action: "result",
+        httpStatus: 422,
+        errorType: "TypeError",
+      }));
       const status = await fetch(`${base}/${queued.jobId}`);
       expect(status.status).toBe(200);
       await expect(status.json()).resolves.toMatchObject({
@@ -391,6 +424,8 @@ describe("discoverDatasets", () => {
       });
     } finally {
       server.stop(true);
+      infoSpy.mockRestore();
+      errorSpy.mockRestore();
     }
   });
 
