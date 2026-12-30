@@ -83,7 +83,7 @@ export const blockLibrary: BlockDefinition[] = [
   {
     blockId: 'indicators',
     category: 'CONTAINERS',
-    eyebrow: 'CONTAINER',
+    eyebrow: 'INDICATORS',
     title: 'Indicators',
     subtitle: 'Indicator container',
     librarySubtitle: 'Indicator container',
