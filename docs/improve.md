@@ -106,6 +106,10 @@ El endpoint de detalle del Indicators Service devuelve el UUID, `contractTs`,
 - Consultar el endpoint por cada ID único en la configuración; si un indicador
   está seleccionado en varios timeframes, reutilizar la respuesta en memoria
   durante ese backtest y ejecutarlo sobre cada serie necesaria.
+- Tratar los contratos publicados como inmutables: no modificar ni reemplazar el
+  contenido asociado a un UUID existente. Cualquier cambio debe publicarse como
+  un contrato nuevo con un UUID propio; los contratos anteriores deben seguir
+  disponibles para reproducir backtests ya registrados.
 - Confirmar que el ID devuelto coincide con el solicitado, que el hash del
   contenido coincide con `sha256` y que la versión del contrato está soportada.
 - Validar que el código y su resultado cumplen el contrato aceptado antes de
