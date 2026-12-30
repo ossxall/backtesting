@@ -511,7 +511,7 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 .tool-divider { width: 1px; height: 17px; margin: 0 5px; background: var(--ui-border-accented); }
 .flow-stage { position: relative; min-height: 0; flex: 1; }
 .strategy-flow { background: var(--app-background); }
-.canvas-hint { position: absolute; z-index: 4; top: 2px; right: 2px; display: flex; align-items: center; gap: 7px; padding: 6px 9px; border: 1px solid var(--ui-border-muted); border-radius: 5px; background: color-mix(in srgb, var(--workspace-background) 88%, transparent); color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); line-height: var(--text-chart-legend--line-height); pointer-events: none; }
+.canvas-hint { position: absolute; top: 2px; right: 2px; display: flex; align-items: center; gap: 7px; padding: 6px 9px; border: 1px solid var(--ui-border-muted); border-radius: 5px; background: color-mix(in srgb, var(--workspace-background) 88%, transparent); color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); line-height: var(--text-chart-legend--line-height); pointer-events: none; }
 .canvas-hint > span:not(.mouse-hint) { color: var(--ui-color-neutral-600); }
 .mouse-hint { color: var(--ui-text-toned); }
 :deep(.vue-flow__panel.bottom.left) { margin: 2px; }
