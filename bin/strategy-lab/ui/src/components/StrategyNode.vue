@@ -423,7 +423,11 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
       <div class="node-bottom">
         <span
           class="node-status"
-          :class="{ 'node-status--configured': data.blockId === 'dataset' && !!data.datasetId }"
+          :class="{
+            'node-status--configured':
+              (data.blockId === 'dataset' && !!data.datasetId) ||
+              (data.blockId === 'timeframe' && (data.timeframes?.length ?? 0) > 0),
+          }"
         ></span>
         <span>{{ data.tag }}</span>
       </div>
