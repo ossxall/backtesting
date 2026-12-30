@@ -129,17 +129,23 @@ actual.
 
 ## Seguridad y validación
 
-El código de estrategia enviado desde la UI es código ejecutable. No se debe
-importar ni evaluar directamente dentro del proceso HTTP principal del engine.
-Su ejecución debe aislarse en un worker/proceso con límites de tiempo y
+> **Aplazado para una etapa futura:** el aislamiento de la ejecución de
+> estrategias e indicadores (worker/contenedor y límites de recursos) lo
+> implementará el usuario más adelante; no forma parte del alcance actual.
+> Hasta entonces, no habilitar la ejecución de código no confiable.
+
+Como requisito futuro, el código de estrategia enviado desde la UI no debe
+importarse ni evaluarse directamente dentro del proceso HTTP principal del
+engine. Su ejecución debe aislarse en un worker/proceso con límites de tiempo y
 recursos, acceso restringido al filesystem y a la red, y terminación forzada al
 superar esos límites. La validación sintáctica o de tipos, por sí sola, no es
 aislamiento.
 
-Para indicadores, el engine debe validar y ejecutar el contrato publicado con
-las mismas restricciones funcionales que espera el Indicators Service; no debe
-confiar únicamente en que el código se compiló al publicarse. La ejecución de
-ambos tipos de código debe tener límites de tiempo y recursos.
+Cuando se aborde esa etapa, para los indicadores el engine deberá validar y
+ejecutar el contrato publicado con las mismas restricciones funcionales que
+espera el Indicators Service; no deberá confiar únicamente en que el código se
+compiló al publicarse. Ambos tipos de ejecución deberán tener límites de tiempo
+y recursos.
 
 Además:
 
