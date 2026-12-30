@@ -14,8 +14,8 @@ Start PostgreSQL from the repository root:
 docker compose -f docker-compose.infra.yaml up -d postgres
 ```
 
-Copy `.env.example` to `.env`, then provision the schema and limited application
-role:
+Copy `.env.example` to `.env` (or let `local.sh` create it on first run), then
+provision the schema and limited application role:
 
 ```sh
 cp -n bin/strategy-lab/strategies/.env.example bin/strategy-lab/strategies/.env

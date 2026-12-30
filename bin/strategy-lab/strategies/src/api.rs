@@ -663,6 +663,10 @@ mod tests {
             .connect(&database_url)
             .await
             .expect("connect to the isolated Strategy Lab test database");
+        sqlx::query("CREATE SCHEMA IF NOT EXISTS strategy_lab")
+            .execute(&pool)
+            .await
+            .expect("create schema in the isolated Strategy Lab test database");
         sqlx::migrate!("./migrations")
             .run(&pool)
             .await

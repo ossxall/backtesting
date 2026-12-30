@@ -1,5 +1,3 @@
-CREATE SCHEMA IF NOT EXISTS strategy_lab;
-
 CREATE TABLE strategy_lab.strategies (
     id uuid PRIMARY KEY,
     name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
