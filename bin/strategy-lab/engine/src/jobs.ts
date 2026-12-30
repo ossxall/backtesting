@@ -5,8 +5,8 @@ import { Database } from "bun:sqlite";
 import type { BacktestResult } from "./types.ts";
 
 export const MAX_JOB_INPUT_BYTES = 2_000_000;
-export const MAX_JOB_RESULT_BYTES = 48_000_000;
-export const MAX_JOB_RESULT_EXPANDED_BYTES = 128_000_000;
+export const MAX_JOB_RESULT_BYTES = 1_000_000_000;
+export const MAX_JOB_RESULT_EXPANDED_BYTES = 1_000_000_000;
 export const JOB_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export type JobStatus = "queued" | "running" | "completed" | "failed";
