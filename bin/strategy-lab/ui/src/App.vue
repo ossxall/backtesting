@@ -12,6 +12,7 @@ import {
 import type { StrategyData } from './blocks'
 import StrategyNode from './components/StrategyNode.vue'
 import { lucideIcons } from './icons'
+import { buildBacktestConfig } from './services/backtestConfig'
 import { useDatasetsStore } from './stores/datasets'
 import { useStrategyStore } from './stores/strategy'
 
@@ -117,6 +118,18 @@ function updateInitialCapital(event: Event) {
   strategyStore.setInitialCapital(value)
 }
 
+function runBacktest() {
+  try {
+    const config = buildBacktestConfig(strategyStore.nodes.map((node) => node.data))
+    console.log('Backtest config:', config)
+  } catch (error) {
+    console.error(
+      'Unable to build backtest config:',
+      error instanceof Error ? error.message : error,
+    )
+  }
+}
+
 function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
   flowInstance.value = flow
   void flow.fitView(fitViewOptions)
@@ -199,7 +212,7 @@ function toggleView() {
 
       <div v-if="activeView === 'strategy'" class="topbar-actions">
         <span class="saved-state"><span class="saved-dot"></span> All changes saved</span>
-        <UButton class="run-button" type="button" color="neutral" variant="solid" size="xs"><component :is="lucideIcons.play" :size="11" aria-hidden="true" /> Run backtest</UButton>
+        <UButton class="run-button" type="button" color="neutral" variant="solid" size="xs" @click="runBacktest"><component :is="lucideIcons.play" :size="11" aria-hidden="true" /> Run backtest</UButton>
       </div>
     </header>
 
