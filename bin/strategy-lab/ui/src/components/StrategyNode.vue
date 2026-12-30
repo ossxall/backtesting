@@ -181,9 +181,9 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
         class="indicator-container nodrag nopan"
         @wheel.stop
       >
-        <div class="indicator-container-heading">
-          <span>ACTIVE INDICATORS</span>
-          <span>{{ activeIndicatorCount }}</span>
+        <div class="timeframe-heading">
+          <span>Active indicators</span>
+          <span class="timeframe-count">{{ activeIndicatorCount }}</span>
         </div>
         <div v-if="indicatorGroups.length" class="indicator-timeframe-list">
           <section
@@ -494,8 +494,6 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
   color: #d7d9dc;
   font-family: "InterVariable", Inter, ui-sans-serif, system-ui, sans-serif;
 }
-.indicator-container-heading { display: flex; justify-content: space-between; margin-bottom: 7px; color: #858a91; font-size: 7px; font-weight: 700; letter-spacing: .75px; }
-.indicator-container-heading span:last-child { color: #b9bdc2; font-variant-numeric: tabular-nums; }
 .indicator-timeframe-list { display: flex; flex-direction: column; gap: 8px; }
 .indicator-timeframe-group { padding: 7px; border: 1px solid #30343a; border-radius: 6px; background: #1d1f22; }
 .indicator-timeframe-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
