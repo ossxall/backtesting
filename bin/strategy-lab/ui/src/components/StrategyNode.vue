@@ -421,7 +421,10 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
         </template>
       </DraggableModal>
       <div class="node-bottom">
-        <span class="node-status"></span>
+        <span
+          class="node-status"
+          :class="{ 'node-status--configured': data.blockId === 'dataset' && !!data.datasetId }"
+        ></span>
         <span>{{ data.tag }}</span>
       </div>
       <Handle v-if="data.blockId !== 'strategy'" type="source" :position="Position.Right" />
@@ -471,6 +474,7 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
 .node-copy small { overflow: hidden; color: var(--ui-text-muted); font-size: var(--text-chart-legend); text-overflow: ellipsis; white-space: nowrap; }
 .node-bottom { gap: 6px; padding-top: 8px; border-top: 1px solid var(--ui-border-muted); color: var(--ui-text-muted); font-size: var(--text-chart-legend); letter-spacing: .55px; }
 .node-status { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.node-status--configured { background: var(--status-success); }
 .indicator-container { max-height: 480px; padding: 9px 0 8px; overflow-y: auto; border-top: 1px solid var(--ui-border-muted); }
 .timeframe-container { padding: 9px 0 8px; border-top: 1px solid var(--ui-border-muted); }
 .strategy-code-container { padding: 9px 0 8px; border-top: 1px solid var(--ui-border-muted); }
