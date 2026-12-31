@@ -82,7 +82,7 @@ onBeforeUnmount(destroyEditor)
 
 <style scoped>
 .strategy-code-editor {
-  min-height: min(65vh, 600px);
+  min-height: min(75vh, 720px);
   overflow: auto;
   border: 1px solid var(--ui-border-accented);
   border-radius: 5px;
@@ -90,9 +90,9 @@ onBeforeUnmount(destroyEditor)
 }
 
 .strategy-code-editor :deep(.cm-editor) {
-  min-height: min(65vh, 600px);
-  max-height: min(70vh, 640px);
-  font-size: var(--text-chart-legend);
+  min-height: min(75vh, 720px);
+  max-height: min(80vh, 760px);
+  font-size: var(--text-small);
 }
 
 .strategy-code-editor :deep(.cm-editor.cm-focused) {
