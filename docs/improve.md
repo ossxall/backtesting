@@ -144,10 +144,11 @@ Para ello hay que:
 - evitar propagar `outputSchema` a `IndicatorOutput.outputs`, snapshots,
   persistencia por vela o visualización.
 
-El source hash autentica el source, pero por sí solo no autentica un campo de
-esquema que se transmite separadamente. El esquema persistido debe provenir del
-compilador de confianza durante la publicación, estar asociado al registro
-inmutable del contrato y no aceptarse desde el cliente como metadata arbitraria.
+El hash permite verificar que el source coincide con el publicado, pero no
+demuestra por sí solo quién lo publicó ni vincula un campo de esquema que se
+transmite separadamente. El esquema persistido debe provenir del compilador de
+confianza durante la publicación, estar asociado al registro inmutable del
+contrato y no aceptarse desde el cliente como metadata arbitraria.
 
 ## Versionado y compatibilidad
 
