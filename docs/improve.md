@@ -219,3 +219,33 @@ sin vela cerrada; disponibilidad del cierre exacto en `decisionTime`; ausencia
 de lectura futura y atribución correcta de decisiones al timeframe disparador.
 También deben verificar que un handler no emite más de una decisión por cierre y
 que un error en cualquier handler falla el backtest.
+
+## Rechazo de huecos en el dataset y el resampleo
+
+**Importancia: importante**
+
+### Estado
+
+Propuesta de validación fail-fast para el motor de backtesting.
+
+### Requisito
+
+El motor debe rechazar con un error cualquier dataset defectuoso cuyos huecos
+puedan afectar la granularidad raw o los timeframes resampleados que participan
+en el backtest. En la granularidad raw actual de `1m`, las velas consecutivas
+deben tener timestamps separados exactamente por un minuto. Cada ventana de un
+timeframe resampleado que el backtest deba procesar debe contar con todas sus
+velas raw constituyentes.
+
+La detección no debe reparar ni alterar los datos para permitir la ejecución:
+
+- No insertar velas sintéticas, interpolar valores ni arrastrar valores
+  anteriores para rellenar huecos.
+- No borrar, filtrar, reordenar ni modificar las velas del dataset de entrada.
+- No descartar silenciosamente buckets incompletos durante el resampleo.
+- No continuar ni persistir un backtest parcial después de detectar el defecto.
+
+Si la validación raw o el resampleo detecta un hueco que afecta la ejecución, el
+motor debe fallar con un error claro antes de producir resultados del backtest.
+La validación debe detectar el problema y detenerse; no debe cambiar el dataset
+ni transformar el resampleo para ocultarlo.
