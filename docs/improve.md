@@ -103,6 +103,10 @@ cada uno, en el orden fijo de `TIMEFRAMES`, y reciben los snapshots disponibles
 en el mismo `decisionTime`. Cada handler recibe `candle` e `indicators` de su
 propio timeframe y puede consultar los demás mediante `timeframes`.
 
+El orden actual de `TIMEFRAMES` es `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`,
+`4h`, `6h`, `8h`, `12h`, `1d`, `3d`, `1w`. Por tanto, si cierran juntos,
+`"30m"` se ejecuta antes que `"1h"`.
+
 Tal como está escrito el ejemplo, los cuerpos no retornan ningún valor, por lo
 que no generan decisiones. Un handler genera una decisión al retornar un
 resultado serializable, por ejemplo `return { action: "BUY" };`. Si ambos
