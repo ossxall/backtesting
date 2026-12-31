@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/vue'
 import DraggableModal from './DraggableModal.vue'
+import StrategyCodeEditor from './StrategyCodeEditor.vue'
 import {
   timeframeOptions,
   type StrategyData,
@@ -127,30 +128,6 @@ function removeIndicator(indicatorId: string) {
 
 function removeTimeframe(timeframe: string) {
   strategyStore.removeTimeframe(props.id, timeframe)
-}
-
-function updateStrategyCode(event: Event) {
-  const target = event.target
-  if (!(target instanceof HTMLTextAreaElement)) return
-  strategyStore.setStrategyCode(props.id, target.value)
-}
-
-function handleStrategyCodeKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Tab') return
-  const target = event.target
-  if (!(target instanceof HTMLTextAreaElement)) return
-
-  event.preventDefault()
-  const indent = '  '
-  const start = target.selectionStart
-  const end = target.selectionEnd
-  strategyStore.setStrategyCode(
-    props.id,
-    `${target.value.slice(0, start)}${indent}${target.value.slice(end)}`,
-  )
-  requestAnimationFrame(() => {
-    target.setSelectionRange(start + indent.length, start + indent.length)
-  })
 }
 
 </script>
@@ -399,19 +376,11 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
         panel-class="strategy-code-modal"
       >
         <div class="strategy-code-modal-body">
-          <textarea
-            :id="`strategy-code-editor-${id}`"
-            class="strategy-code-editor"
-            :value="strategyCode"
-            aria-label="Strategy code"
-            autocomplete="off"
-            autocapitalize="off"
-            spellcheck="false"
-            placeholder="// Write your strategy code here"
-            autofocus
-            @keydown="handleStrategyCodeKeydown"
-            @input="updateStrategyCode"
-          ></textarea>
+          <StrategyCodeEditor
+            :open="isStrategyEditorOpen"
+            :model-value="strategyCode"
+            @update:model-value="strategyStore.setStrategyCode(id, $event)"
+          />
         </div>
         <template #footer="{ close }">
           <div class="strategy-code-modal-actions">
@@ -487,9 +456,6 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
 .strategy-code-summary { margin: 0 0 8px; color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); }
 .strategy-code-trigger { font-size: var(--text-chart-legend); }
 .strategy-code-modal-body { display: flex; flex-direction: column; gap: 8px; }
-.strategy-code-editor { display: block; width: 100%; min-height: min(70vh, 640px); padding: 12px; border: 1px solid var(--ui-border-accented); border-radius: 5px; outline: 0; background: var(--workspace-background); color: var(--ui-text); font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: var(--text-chart-legend); line-height: 1.65; resize: vertical; tab-size: 2; }
-.strategy-code-editor::placeholder { color: var(--ui-text-dimmed); }
-.strategy-code-editor:focus { border-color: var(--ui-border-inverted); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-border-inverted) 20%, transparent); }
 .strategy-code-modal-actions { display: flex; width: 100%; justify-content: flex-end; }
 
 .indicator-timeframe-list { display: flex; flex-direction: column; gap: 8px; }
