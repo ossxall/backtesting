@@ -149,11 +149,16 @@ timeframe, no a la evaluación previa de 1m.
 - Los handlers que coincidan en el mismo paso se ejecutan en el orden fijo
   declarado por `TIMEFRAMES`. Todos reciben los snapshots correspondientes al
   mismo `decisionTime`.
+- Cada handler puede producir como máximo una decisión por cierre. Si necesita
+  emitir otra señal en un cierre posterior, se evaluará en la siguiente ejecución
+  de ese handler.
 - `return;` (`undefined`) significa que no hay decisión. Cualquier resultado de
   decisión debe ser serializable.
 - Cada resultado debe conservar el timeframe disparador, el índice 1m y el valor.
-  El motor no asigna ni gestiona el ID o la versión de la estrategia; el servicio
-  `/strategies` asocia esos metadatos con los resultados.
+  Cada decisión persistida también incluye `strategyId` y `strategyVersion`. El
+  servicio `/strategies` asocia esos metadatos con los resultados; el motor no
+  asigna ni gestiona la identidad de la estrategia.
+- Si un handler lanza un error, el backtest falla y el error se propaga.
 - La persistencia y el replay deben conservar todas las decisiones simultáneas,
   distinguiendo las que provienen de timeframes distintos aunque coincidan en el
   mismo índice. No deben agruparse únicamente por estrategia.
@@ -163,13 +168,14 @@ timeframe, no a la evaluación previa de 1m.
 ### Persistencia y pruebas requeridas
 
 La implementación debe actualizar el esquema de persistencia y su migración para
-conservar el timeframe disparador y distinguir decisiones del mismo índice. La
-asociación con el ID y la versión de la estrategia corresponde al servicio
-`/strategies`, no al motor. También debe actualizar la validación del resultado
-del worker y el formato de replay para preservar varias decisiones del mismo
-índice y su asociación con la estrategia.
+conservar `strategyId`, `strategyVersion`, el timeframe disparador, el
+índice 1m y el valor de cada decisión. La asociación con el ID y la versión de la
+estrategia corresponde al servicio `/strategies`, no al motor. También debe
+actualizar la validación del resultado del worker y el formato de replay para
+preservar varias decisiones del mismo índice y su asociación con la estrategia.
 
 Las pruebas deben cubrir, como mínimo, cierres simultáneos de varios timeframes,
 orden determinista, snapshots sin vela cerrada, disponibilidad del cierre exacto
 en `decisionTime`, ausencia de lectura futura y atribución correcta de decisiones
-al timeframe disparador.
+al timeframe disparador. También deben verificar que un handler no emite más de
+una decisión por cierre y que un error en cualquier handler falla el backtest.
