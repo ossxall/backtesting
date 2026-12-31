@@ -75,9 +75,11 @@ const onTimeframeClose = {
 ```
 
 La firma destructurada indicada es obligatoria en todos los handlers, aunque
-alguno no utilice todos los campos. El ejemplo declara únicamente
-`onTimeframeClose`; el ID y la versión de la estrategia se gestionan en
-`/strategies`. No se declaran `run`, `evaluateOn` ni una propiedad `requires`.
+alguno no utilice todos los campos. El código de estrategia entregado para
+ejecución consta únicamente de la declaración `onTimeframeClose` con este
+formato; no se envuelve en `definition` ni incluye `id`, `version`, `run`,
+`evaluateOn`, `requires` u otra metadata. El servicio `/strategies` gestiona la
+identidad y la versión fuera del código y las asocia con las decisiones.
 
 Los indicadores deben estar disponibles en cada timeframe donde se lean. Por
 ejemplo, este diseño requiere `RSI_FINAL_V1` tanto en `30m` como en `1h`; esta
