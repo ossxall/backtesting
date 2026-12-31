@@ -1,20 +1,26 @@
 export const definition = {
-  id: "rsi14-mean-reversion",
+  id: "rsi-basic",
   version: "1.0.0",
   evaluateOn: ["1m"],
 
   run({ timeframes }) {
     const snapshot = timeframes.get("1m");
-    const rsi = snapshot?.indicators.get("a2f12410-ef8b-45c2-b648-796eb4da14a3");
+    if (!snapshot?.isNewCandle) return;
 
-    const current = rsi?.current?.rsi;
-    const previous = rsi?.previous?.rsi;
+    const rsi = snapshot.indicators.get("RSI_WITH_EMA_9_V1");
+    const previous = rsi.previous?.rsi;
+    const current = rsi.current?.rsi;
 
-    if (typeof current !== "number" || typeof previous !== "number") {
+    if (typeof previous !== "number" || typeof current !== "number") {
       return;
     }
 
-    if (previous < 30 && current >= 30) return "BUY";
-    if (previous > 70 && current <= 70) return "SELL";
+    // Entrar cuando RSI cruza hacia arriba el nivel de sobreventa.
+    if (previous <= 30 && current > 30) return "BUY";
+
+    // Salir cuando RSI cruza hacia abajo el nivel de sobrecompra.
+    if (previous >= 70 && current < 70) return "SELL";
+
+    return;
   },
 };
