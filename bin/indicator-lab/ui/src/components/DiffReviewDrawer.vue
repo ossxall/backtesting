@@ -200,9 +200,12 @@ function confirmReplace(): void {
   font-size: 12px;
 }
 
-.diff-review-drawer-notice--stale,
+.diff-review-drawer-notice--stale {
+  color: var(--status-warning);
+}
+
 .diff-review-drawer-error {
-  color: #e6bf77;
+  color: var(--status-error);
 }
 
 .diff-review-drawer-summary,
@@ -219,11 +222,11 @@ function confirmReplace(): void {
 }
 
 .diff-review-drawer-summary--added {
-  color: #8fe0b4;
+  color: var(--status-success);
 }
 
 .diff-review-drawer-summary--removed {
-  color: #ff9ca2;
+  color: var(--status-error);
 }
 
 .diff-review-drawer-diff {
@@ -234,7 +237,7 @@ function confirmReplace(): void {
   padding: 8px 0;
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
-  background: #0c0d0f;
+  background: var(--app-background);
   color: var(--text-primary);
   font: 11px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
   list-style: none;
@@ -247,15 +250,15 @@ function confirmReplace(): void {
 }
 
 .diff-review-drawer-diff-row--added {
-  border-inline-start: 3px solid #52c98a;
-  background: rgb(63 145 104 / 28%);
-  color: #c3f5d9;
+  border-inline-start: 3px solid var(--status-success);
+  background: color-mix(in srgb, var(--status-success) 18%, var(--workspace-background));
+  color: var(--status-success);
 }
 
 .diff-review-drawer-diff-row--removed {
-  border-inline-start: 3px solid #ef6670;
-  background: rgb(190 68 75 / 28%);
-  color: #ffd1d4;
+  border-inline-start: 3px solid var(--status-error);
+  background: color-mix(in srgb, var(--status-error) 18%, var(--workspace-background));
+  color: var(--status-error);
 }
 
 .diff-review-drawer-diff li > span {

@@ -380,8 +380,16 @@ function requestMarkdownPreview(): void {
 
 .session-progress-step--started :deep(.session-progress-icon),
 .session-progress-step--updated :deep(.session-progress-icon) {
-  color: #e6a23c;
+  color: var(--status-warning);
   animation: session-progress-spin 1.4s linear infinite;
+}
+
+.session-progress-step--completed :deep(.session-progress-icon) {
+  color: var(--status-success);
+}
+
+.session-progress-step--failed :deep(.session-progress-icon) {
+  color: var(--status-error);
 }
 
 .session-progress-detail {
@@ -602,7 +610,7 @@ function requestMarkdownPreview(): void {
 }
 
 .session-link {
-  color: var(--text-link, #60a5fa);
+  color: var(--text-link);
   text-decoration: underline;
 }
 

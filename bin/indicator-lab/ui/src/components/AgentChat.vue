@@ -2138,11 +2138,11 @@ function getProgressStageLabel(stage: string): string {
 
 .chat-save-status--unsaved,
 .chat-save-status--conflict {
-  color: #e6bf77;
+  color: var(--status-warning);
 }
 
 .chat-save-status--error {
-  color: #ff929b;
+  color: var(--status-error);
 }
 
 .agent-health-trigger {
@@ -2167,15 +2167,15 @@ function getProgressStageLabel(stage: string): string {
 }
 
 .agent-health-dot--checking {
-  background: #e6a23c;
+  background: var(--status-warning);
 }
 
 .agent-health-dot--healthy {
-  background: #48c78e;
+  background: var(--status-success);
 }
 
 .agent-health-dot--unavailable {
-  background: #e98686;
+  background: var(--status-error);
 }
 
 .agent-health-details {
@@ -2215,7 +2215,7 @@ function getProgressStageLabel(stage: string): string {
 }
 
 .agent-health-error {
-  color: #e98686;
+  color: var(--status-error);
   overflow-wrap: anywhere;
 }
 
@@ -2269,8 +2269,8 @@ function getProgressStageLabel(stage: string): string {
   gap: 8px;
   padding: 7px 12px;
   border-bottom: 1px solid var(--border-subtle);
-  background: #281c1e;
-  color: #ffb6bc;
+  background: var(--status-error-surface);
+  color: var(--status-error);
   font-size: 11px;
 }
 
@@ -2452,7 +2452,7 @@ function getProgressStageLabel(stage: string): string {
 
 .chat-delete-error {
   margin-top: 8px;
-  color: #ff929b;
+  color: var(--status-error);
 }
 
 .agent-chat-activity {
@@ -2494,17 +2494,17 @@ function getProgressStageLabel(stage: string): string {
 }
 
 .agent-chat-progress-step--completed .agent-chat-progress-icon {
-  color: #91d4bd;
+  color: var(--status-success);
 }
 
 .agent-chat-progress-step--started .agent-chat-progress-icon,
 .agent-chat-progress-step--updated .agent-chat-progress-icon {
-  color: #e6a23c;
+  color: var(--status-warning);
   animation: agent-progress-spin 1.4s linear infinite;
 }
 
 .agent-chat-progress-step--failed .agent-chat-progress-icon {
-  color: #e98686;
+  color: var(--status-error);
 }
 
 .agent-chat-progress-copy {

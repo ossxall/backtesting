@@ -1,4 +1,5 @@
-:root {
+:root,
+html.dark {
   color-scheme: dark;
 
   --app-background: #0c0d0f;
@@ -9,7 +10,26 @@
   --text-primary: #e6e7e9;
   --text-muted: #a0a3a8;
   --accent: #c6c9ce;
+  --text-secondary: var(--ui-text-toned);
+  --text-link: var(--accent);
   --status-success: var(--ui-success);
+  --status-warning: var(--ui-warning);
+  --status-error: var(--ui-error);
+  --status-error-surface: color-mix(in srgb, var(--status-error) 12%, var(--workspace-background));
+
+  --open-charts-background: var(--workspace-background);
+  --open-charts-axis-background: var(--surface-raised);
+  --open-charts-border-color: var(--border-subtle);
+  --open-charts-text-color: var(--text-primary);
+  --open-charts-muted-color: var(--text-muted);
+  --open-charts-accent: var(--accent);
+  --open-charts-control-background: var(--surface-raised);
+  --open-charts-control-hover-background: var(--surface-overlay);
+  --open-charts-control-color: var(--text-muted);
+  --open-charts-control-border: var(--border-subtle);
+  --open-charts-danger-color: var(--status-error);
+  --open-charts-button-background: var(--surface-overlay);
+  --open-charts-button-color: var(--text-primary);
 
   --ui-color-neutral-50: #f5f5f5;
   --ui-color-neutral-100: #e5e5e5;
@@ -39,8 +59,4 @@
   --ui-border-muted: #23262a;
   --ui-border-accented: #3a3e44;
   --ui-border-inverted: #d7d9dc;
-}
-
-.dark {
-  color-scheme: dark;
 }

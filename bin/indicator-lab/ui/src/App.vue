@@ -4,7 +4,7 @@ import EditorWorkspace from './components/EditorWorkspace.vue'
 
 <template>
   <UApp>
-    <main class="app-shell dark">
+    <main class="app-shell">
       <EditorWorkspace />
     </main>
   </UApp>

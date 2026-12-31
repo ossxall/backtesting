@@ -974,11 +974,11 @@ function errorMessage(error: unknown): string {
 
 .toolbar-save-status--unsaved,
 .toolbar-save-status--conflict {
-  color: #e6bf77;
+  color: var(--status-warning);
 }
 
 .toolbar-save-status--error {
-  color: #ff929b;
+  color: var(--status-error);
 }
 
 .script-manager-message {
@@ -994,8 +994,8 @@ function errorMessage(error: unknown): string {
   gap: 8px;
   padding: 7px 12px;
   border-bottom: 1px solid var(--border-subtle);
-  background: #281c1e;
-  color: #ffb6bc;
+  background: var(--status-error-surface);
+  color: var(--status-error);
   font-size: 11px;
 }
 
@@ -1025,7 +1025,7 @@ function errorMessage(error: unknown): string {
 .script-error-copy,
 .delete-script-copy {
   margin: 0;
-  color: #ff929b;
+  color: var(--status-error);
   font-size: 12px;
 }
 

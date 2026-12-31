@@ -160,7 +160,7 @@ onBeforeUnmount(() => client?.destroy())
 }
 
 .preview-error {
-  color: #ff929b;
+  color: var(--status-error);
 }
 
 @media (max-width: 760px) {

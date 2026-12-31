@@ -133,7 +133,7 @@ const renderedMarkdown = computed(() =>
 }
 
 .markdown-artifact-content a {
-  color: var(--text-link, #60a5fa);
+  color: var(--text-link);
   text-decoration: underline;
   text-underline-offset: 2px;
 }

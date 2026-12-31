@@ -30,6 +30,16 @@ function openImport(): void {
   fileInput.value?.click()
 }
 
+function themeColor(token: string): string {
+  if (!editorElement.value) return ''
+  return getComputedStyle(editorElement.value).getPropertyValue(token).trim()
+}
+
+function themeColorWithAlpha(token: string, alpha: string): string {
+  const color = themeColor(token)
+  return /^#[\da-f]{6}$/i.test(color) ? `${color}${alpha}` : color
+}
+
 defineExpose({ openImport })
 
 async function importFile(event: Event): Promise<void> {
@@ -77,22 +87,22 @@ onMounted(() => {
     inherit: true,
     rules: [],
     colors: {
-      'editor.background': '#111214',
-      'editor.foreground': '#e7e8ea',
-      'editorCursor.foreground': '#d4d6da',
-      'editor.lineHighlightBackground': '#191b1f',
-      'editor.selectionBackground': '#3a3d43',
-      'editor.inactiveSelectionBackground': '#2b2e33',
-      'editorLineNumber.foreground': '#777b82',
-      'editorLineNumber.activeForeground': '#d0d2d6',
-      'editorGutter.background': '#111214',
-      'editorIndentGuide.background1': '#2b2e33',
-      'editorIndentGuide.activeBackground1': '#555a62',
-      'editorWidget.background': '#17191d',
-      'editorWidget.border': '#2b2e33',
-      'scrollbarSlider.background': '#666a7266',
-      'scrollbarSlider.hoverBackground': '#858a9366',
-      'scrollbarSlider.activeBackground': '#a0a5ae66',
+      'editor.background': themeColor('--workspace-background'),
+      'editor.foreground': themeColor('--text-primary'),
+      'editorCursor.foreground': themeColor('--accent'),
+      'editor.lineHighlightBackground': themeColor('--surface-raised'),
+      'editor.selectionBackground': themeColor('--ui-border-accented'),
+      'editor.inactiveSelectionBackground': themeColor('--ui-border-muted'),
+      'editorLineNumber.foreground': themeColor('--ui-text-dimmed'),
+      'editorLineNumber.activeForeground': themeColor('--ui-text-toned'),
+      'editorGutter.background': themeColor('--workspace-background'),
+      'editorIndentGuide.background1': themeColor('--ui-border-muted'),
+      'editorIndentGuide.activeBackground1': themeColor('--ui-border-accented'),
+      'editorWidget.background': themeColor('--surface-raised'),
+      'editorWidget.border': themeColor('--ui-border-accented'),
+      'scrollbarSlider.background': themeColorWithAlpha('--ui-color-neutral-500', '66'),
+      'scrollbarSlider.hoverBackground': themeColorWithAlpha('--ui-color-neutral-400', '66'),
+      'scrollbarSlider.activeBackground': themeColorWithAlpha('--ui-color-neutral-300', '66'),
     },
   })
 
@@ -211,7 +221,7 @@ onBeforeUnmount(() => {
   padding: 8px 14px;
   border-top: 1px solid var(--border-subtle);
   background: var(--surface-raised);
-  color: #91d4bd;
+  color: var(--status-success);
   font-size: 12px;
 }
 
@@ -225,7 +235,7 @@ onBeforeUnmount(() => {
 }
 
 .editor-status--error {
-  color: #ff929b;
+  color: var(--status-error);
 }
 
 @media (max-width: 760px) {
