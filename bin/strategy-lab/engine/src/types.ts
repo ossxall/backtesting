@@ -97,10 +97,15 @@ export interface IndicatorSnapshot {
   previous: Record<string, unknown> | null;
 }
 
+export interface IndicatorSnapshotMap extends ReadonlyMap<string, IndicatorSnapshot> {
+  /** Returns the requested snapshot or throws if the indicator is unavailable. */
+  get(codeId: string): IndicatorSnapshot;
+}
+
 export interface TimeframeSnapshot {
   candle: Candle | null;
   isNewCandle: boolean;
-  indicators: ReadonlyMap<string, IndicatorSnapshot>;
+  indicators: IndicatorSnapshotMap;
 }
 
 export interface BacktestConfig {

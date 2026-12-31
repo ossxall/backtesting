@@ -77,6 +77,47 @@ describe("causal output availability", () => {
     expect(snapshot.get(id)).toBe(snapshot.get("RSI_WITH_EMA_9_v1"));
   });
 
+  test("throws when a strategy requests an indicator missing from the timeframe snapshot", async () => {
+    const implementation: StrategyRuleDefinition = {
+      id: "missing-indicator",
+      version: "1.0.0",
+      run({ timeframes }) {
+        timeframes.get("1m")!.indicators.get("MISSING_v1");
+        return "BUY";
+      },
+    };
+    const strategy = await prepareStrategy({
+      strategy: { id: implementation.id, version: implementation.version },
+    }, implementation);
+
+    await expect(evaluateStrategy(
+      { "1m": bars("1m", [0]) },
+      [],
+      strategy,
+    )).rejects.toThrow(
+      "Strategy requested indicator 'MISSING_v1' that is not available in the '1m' timeframe.",
+    );
+  });
+
+  test("does not treat an indicator with no current data as missing", () => {
+    const indicator: IndicatorOutput = {
+      id: "rsi",
+      codeId: "RSI_v1",
+      version: "1",
+      timeframe: "1m",
+      parameters: {},
+      schemaVersion: 1,
+      outputs: {},
+      visual: {},
+    };
+    const snapshot = outputSnapshot([indicator], {}, 0, new Map()).get("1m")!;
+
+    expect(snapshot.indicators.get("RSI_v1")).toEqual({
+      current: null,
+      previous: null,
+    });
+  });
+
   test("rejects codeId duplicates and UUID aliases that would shadow codeIds", () => {
     const firstId = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
     const duplicateCodeId: IndicatorOutput[] = [{

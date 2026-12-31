@@ -6,6 +6,7 @@ import {
   type BacktestConfig,
   type Candle,
   type IndicatorSnapshot,
+  type IndicatorSnapshotMap,
   type IndicatorOutput,
   type StrategyRuleDefinition,
   type Timeframe,
@@ -42,6 +43,22 @@ export interface PreparedStrategy {
   rule: PreparedStrategyRule | null;
   identity: readonly StrategyIdentityEntry[];
   sourceHash?: string;
+}
+
+class StrictIndicatorSnapshotMap extends Map<string, IndicatorSnapshot> {
+  constructor(private readonly timeframe: Timeframe) {
+    super();
+  }
+
+  override get(codeId: string): IndicatorSnapshot {
+    const snapshot = super.get(codeId);
+    if (snapshot === undefined) {
+      throw new Error(
+        `Strategy requested indicator '${codeId}' that is not available in the '${this.timeframe}' timeframe.`,
+      );
+    }
+    return snapshot;
+  }
 }
 
 async function loadConfiguredRule(id: string): Promise<LoadedRule> {
@@ -149,8 +166,8 @@ function indicatorSnapshotsAtIndex(
   candles: readonly Candle[],
   timeframe: Timeframe,
   latestIndex: number,
-): ReadonlyMap<string, IndicatorSnapshot> {
-  const result = new Map<string, IndicatorSnapshot>();
+): IndicatorSnapshotMap {
+  const result = new StrictIndicatorSnapshotMap(timeframe);
   const previousIndex = latestIndex - 1;
   const selected = indicators.filter((indicator) => indicator.timeframe === timeframe);
   const codeKeys = new Set<string>();
