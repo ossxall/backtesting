@@ -1,0 +1,8 @@
+Además de lo que ya propone el documento, CodeMirror podría mejorar el trabajo diario con estrategias:
+- Plantillas de código para crear un handler completo y válido, con cursores colocados en los puntos que hay que editar.
+- Ayuda al pasar el cursor sobre indicators, decisiones u otros elementos: documentación, tipo y ejemplos. Para mostrar tipos reales, debe usar los contratos publicados por el engine; CodeMirror no los deduce por sí solo.
+- Acciones rápidas asociadas a un diagnóstico, como corregir una importación o insertar una coma. Conviene ofrecerlas solo cuando la corrección sea inequívoca.
+- Plegado y estructura del código: plegar handlers y tipos auxiliares, y navegar a un handler desde un esquema del documento.
+- Edición asistida: emparejado de paréntesis y llaves, cierre automático, indentación y formateo consistente.
+- Resaltado contextual: marcar los usos de un indicador o las referencias al handler seleccionado para facilitar su seguimiento.
+Para este editor priorizaría plantillas, ayuda contextual y navegación entre handlers. Son mejoras útiles sin confundir la asistencia visual de CodeMirror con la validación autoritativa del servidor.
