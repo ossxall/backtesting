@@ -4,18 +4,22 @@
 
 ### Estado
 
-Propuesta de diseño; no forma parte de la API actual del motor. Hoy las
-estrategias declaran `evaluateOn` y exportan un único `run`.
+Propuesta de diseño; no forma parte de la API actual del motor. Este diseño
+define `onTimeframeClose` como el único mecanismo de ejecución de una estrategia:
+no usa `run` ni `evaluateOn`.
 
 ### Objetivo
 
 Permitir lógica distinta por timeframe sin que cada estrategia tenga que
 inspeccionar `isNewCandle` para identificar qué cierre provocó la evaluación.
-El handler del timeframe que cerró también recibe sus indicadores directamente,
-pero conserva acceso a los snapshots de los demás timeframes para hacer
+El handler del timeframe que cerró recibe sus indicadores directamente y
+conserva acceso a los snapshots cerrados de los demás timeframes para hacer
 confirmaciones multi-timeframe.
 
 ### Sintaxis propuesta
+
+Cada handler debe declarar obligatoriamente el mismo contexto:
+`({ candle, indicators, timeframes, index, decisionTime })`.
 
 ```ts
 export const definition = {
@@ -23,13 +27,16 @@ export const definition = {
   version: "1.0.0",
 
   onTimeframeClose: {
-    "30m"({ indicators, timeframes }) {
-      // `indicators` corresponde al timeframe que disparó este handler: 30m.
+    "30m": ({ candle, indicators, timeframes, index, decisionTime }) => {
+      // `candle` e `indicators` corresponden al timeframe del handler: 30m.
+      // `index` identifica la vela 1m donde se registra esta evaluación.
+      // `decisionTime` es el instante de cierre, en milisegundos desde epoch.
       const rsi30m = indicators.get("RSI_FINAL_V1");
       const previous30m = rsi30m.previous?.rsi;
       const current30m = rsi30m.current?.rsi;
 
-      // `timeframes` permite consultar el último snapshot cerrado de 1h.
+      // `timeframes` permite consultar el último snapshot cerrado de 1h
+      // disponible en `decisionTime`.
       const frame1h = timeframes.get("1h");
       if (!frame1h?.candle) return;
 
@@ -49,12 +56,12 @@ export const definition = {
 
       // Señal de 30m confirmada por RSI > 50 en 1h.
       if (previous30m <= 30 && current30m > 30 && current1h > 50) {
-        return "BUY";
+        return { action: "BUY" };
       }
     },
 
-    "1h"({ indicators }) {
-      // Este handler solo se evalúa al cierre de 1h.
+    "1h": ({ candle, indicators, timeframes, index, decisionTime }) => {
+      // La firma del handler es obligatoria aunque no use todos sus campos.
       const rsi1h = indicators.get("RSI_FINAL_V1");
       const previous1h = rsi1h.previous?.rsi;
       const current1h = rsi1h.current?.rsi;
@@ -68,56 +75,77 @@ export const definition = {
         return;
       }
 
-      if (previous1h >= 70 && current1h < 70) return "SELL";
+      if (previous1h >= 70 && current1h < 70) {
+        return { action: "SELL" };
+      }
     },
   },
 };
 ```
 
-Los indicadores requeridos deben estar disponibles en cada timeframe donde se
-lean. Por ejemplo, este diseño requiere `RSI_FINAL_V1` tanto en `30m` como en
-`1h`.
+La firma destructurada indicada es obligatoria en todos los handlers, aunque
+alguno no utilice todos los campos. No se declaran `run`, `evaluateOn` ni una
+propiedad `requires`.
+
+Los indicadores deben estar disponibles en cada timeframe donde se lean. Por
+ejemplo, este diseño requiere `RSI_FINAL_V1` tanto en `30m` como en `1h`; esta
+propuesta no introduce una sintaxis nueva para declarar esas dependencias.
 
 ### Contrato del contexto
 
-Cada handler recibiría un contexto con:
+Cada handler recibe:
 
-- `timeframe`: timeframe del handler que se está ejecutando.
-- `candle`: vela recién cerrada de ese timeframe.
-- `indicators`: snapshots de indicadores del timeframe del handler.
+- `candle`: vela recién cerrada del timeframe del handler.
+- `indicators`: snapshots de indicadores del timeframe del handler; equivale a
+  los indicadores de `timeframes.get(<timeframe del handler>)`.
 - `timeframes`: mapa de los últimos snapshots cerrados disponibles para todos
-  los timeframes, incluido el timeframe del handler.
-- `index` y `parameters`: el índice de decisión y los parámetros de estrategia
-  actuales.
+  los timeframes soportados, incluido el timeframe del handler. Antes del primer
+  cierre de un timeframe, su snapshot no tiene vela cerrada.
+- `index`: índice de la vela de `1m` cuyo cierre corresponde a esta evaluación
+  y donde se registra la decisión. No es necesariamente igual a `candle.index`.
+- `decisionTime`: instante de evaluación/cierre en milisegundos desde epoch.
 
-Al consultar otro timeframe se obtiene su último valor cerrado disponible. Leer
-un timeframe distinto no hace que el handler espere a su próximo cierre ni
-provoca una evaluación adicional. Por ejemplo, el handler de `30m` puede
-consultar el último `1h` cerrado, pero solo el handler `"1h"` reacciona al cierre
-de `1h`. Esto mantiene la evaluación causal y evita leer velas futuras.
+Al consultar otro timeframe se obtiene su último valor cerrado disponible en
+`decisionTime`. El snapshot del timeframe que cierra en ese instante sí está
+disponible para todos los handlers disparados en ese paso. Leer otro timeframe
+no hace que el handler espere a su próximo cierre ni provoca una evaluación
+adicional. Esto mantiene la evaluación causal y evita leer velas futuras.
+
+En cada snapshot, `current` corresponde a la última vela cerrada de ese
+timeframe y `previous` a la vela cerrada inmediatamente anterior del mismo
+timeframe, no a la evaluación previa de 1m.
 
 ### Semántica de ejecución
 
-- Solo se admiten claves pertenecientes a los timeframes soportados por el
-  motor.
-- Se ejecuta cada handler cuyo timeframe haya cerrado en el paso de evaluación.
-- Si dos timeframes cierran en el mismo paso, se ejecutan ambos una vez en un
-  orden determinista. Cada resultado no vacío se registra como una decisión
-  independiente; si una aplicación necesita arbitrar señales simultáneas, esa
-  prioridad debe definirse explícitamente.
-- Conviene incluir el timeframe disparador en los metadatos de cada decisión
-  para que los resultados puedan atribuirse al handler correcto.
+- Solo se admiten claves pertenecientes a los timeframes soportados por el motor.
+- El mapa debe contener al menos un handler. Sus claves determinan exactamente
+  qué cierres disparan evaluaciones.
+- La unión de las claves funciona como condición OR para activar la estrategia:
+  si cierra cualquiera de esos timeframes, se ejecuta su handler. El OR no
+  selecciona un único handler; si cierran varios timeframes en el mismo paso, se
+  ejecuta una vez cada handler coincidente.
+- Los handlers que coincidan en el mismo paso se ejecutan en el orden fijo
+  declarado por `TIMEFRAMES`. Todos reciben los snapshots correspondientes al
+  mismo `decisionTime`.
+- `return;` (`undefined`) significa que no hay decisión. Cualquier resultado de
+  decisión debe ser serializable.
+- Cada decisión incluye el timeframe disparador, además del índice 1m, el ID de
+  la estrategia y el valor. La identidad de persistencia debe distinguir
+  decisiones del mismo índice e ID de estrategia cuando provienen de timeframes
+  distintos.
+- El replay debe conservar y exponer todas las decisiones simultáneas, sin
+  agruparlas únicamente por ID de estrategia.
+- Las decisiones simultáneas son independientes; si una aplicación necesita
+  arbitrar señales, esa prioridad se define fuera de este contrato.
 
-### Relación con `evaluateOn`
+### Persistencia y pruebas requeridas
 
-`evaluateOn` declara qué cierres pueden disparar un único `run` compartido. El
-mapa `onTimeframeClose` declara qué cierres disparan handlers separados y puede
-expresar lógica distinta por timeframe. Por eso ambos pueden cubrir el mismo
-conjunto de timeframes, pero no tienen necesariamente la misma semántica cuando
-varios cierran a la vez: `evaluateOn` ejecuta `run` una vez en ese paso, mientras
-que el mapa ejecutaría cada handler coincidente.
+La implementación debe actualizar el esquema de persistencia y su migración para
+incluir el timeframe disparador en la identidad de una decisión. También debe
+actualizar la validación del resultado del worker y el formato de replay para
+preservar varias decisiones del mismo índice.
 
-Para una migración compatible, `evaluateOn` podría mantenerse para estrategias
-existentes y la nueva API usarse en estrategias con handlers diferenciados. Si
-se permitieran ambas propiedades en una misma estrategia, habría que definir su
-precedencia o rechazarlas como configuración ambigua.
+Las pruebas deben cubrir, como mínimo, cierres simultáneos de varios timeframes,
+orden determinista, snapshots sin vela cerrada, disponibilidad del cierre exacto
+en `decisionTime`, ausencia de lectura futura y atribución correcta de decisiones
+al timeframe disparador.
