@@ -41,6 +41,9 @@ En esta forma:
 
 - `outputSchema` es un objeto JSON declarativo, no código ejecutable ni una
   instancia de una biblioteca de validación.
+- `outputSchema` debe declararse inline en el objeto del `return` de `run()`,
+  como `outputSchema: { ... }`; no debe definirse antes en un `const` y
+  devolverse mediante shorthand.
 - Las claves (`rsi`) identifican outputs públicos y estables.
 - `kind: "series"` declara que los datos son una serie alineada con las velas.
 - `valueType: "number"` limita los elementos a números finitos.
