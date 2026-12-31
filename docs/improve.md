@@ -28,12 +28,20 @@ Separar validación estática y ejecución:
 
 1. **Feedback en el editor:** la UI manda el source y las declaraciones
    relevantes al endpoint de validación tras una pausa breve.
-2. **Validación autoritativa al ejecutar:** el endpoint de backtest repite las
-   mismas comprobaciones en el servidor. Nunca se confía en que el navegador
-   haya validado el código.
+2. **Validación autoritativa al ejecutar:** el endpoint de backtest llama a la
+   misma implementación de validación que el endpoint del editor, antes de
+   encolar el trabajo. Nunca se confía en que el navegador haya validado el
+   código ni se mantienen dos implementaciones que puedan divergir.
 3. **Ejecución aislada:** si las comprobaciones pasan, se encola el backtest y
    el worker aislado ejecuta la estrategia. Las comprobaciones de runtime y de
    los resultados siguen vigentes.
+
+El endpoint de validación puede prescindir del dataset y de la identidad
+persistida de la estrategia, pero debe resolver los contratos publicados de los
+indicadores seleccionados para construir el contexto de tipos. Un fallo al
+resolverlos o al ejecutar el análisis debe producir un estado de validación no
+disponible; nunca debe presentarse como código válido. El endpoint de backtest
+debe completar esa misma validación antes de crear o publicar el job.
 
 ### Contrato del request
 
@@ -78,16 +86,23 @@ diagnósticos estructurados, sin repetir el source:
 }
 ```
 
-Los rangos `start` y `end` permiten resaltar el error en el editor. Los mensajes
-no deben incluir el source completo ni información interna del servidor. Los
-diagnósticos pueden incluir acciones opcionales de ayuda; un diagnóstico
-informativo no convierte la validación en fallida ni bloquea el backtest.
+Los rangos `start` y `end` son offsets desde cero, en unidades UTF-16, con rango
+semiabierto `[start, end)`, para poder aplicarlos directamente en CodeMirror.
+Los mensajes no deben incluir el source completo ni información interna del
+servidor. `valid` es `true` si y solo si no hay diagnósticos con severidad
+`error`; las advertencias y la información no lo cambian ni bloquean el
+backtest. Los diagnósticos pueden incluir acciones opcionales de ayuda.
 
 ### Comprobaciones estáticas
 
-Usar un parser y type-checker de TypeScript con tipos de contrato generados a
-partir del request y de los contratos publicados de indicadores. Como mínimo,
-comprobar:
+Usar un parser y type-checker de TypeScript fijado por versión, con tipos de
+contrato generados a partir del request y de los contratos publicados de
+indicadores. Los contratos deben proporcionar una representación segura
+exclusivamente de tipos —por ejemplo, declaraciones `.d.ts` versionadas o un
+esquema validado del que se generen— que publique los `codeId`, las formas de
+salida y su nulabilidad. No tratar el `contractTs` ejecutable de un indicador
+como declaración de tipos ni importarlo o ejecutarlo durante la validación.
+Como mínimo, comprobar:
 
 - sintaxis y errores de tipos;
 - que el único export permitido sea `onTimeframeClose`;
@@ -101,16 +116,30 @@ comprobar:
   `{ action: "BUY" | "SELL" | "HOLD" }`.
 
 El type-checker debe analizar el source sin emitir ni importar módulos de
-usuario. Conviene usar un entorno de tipos controlado y sin acceso arbitrario a
-archivos, paquetes o red. El engine debe aplicar los límites existentes de
-tamaño y añadir límites de tiempo, memoria y frecuencia de solicitudes al
-validador. No hace falta arrancar un contenedor de backtest por cada edición;
-si el análisis se ejecuta en el servidor, un proceso restringido y terminable
-por timeout limita mejor el impacto de entradas patológicas.
+usuario. Debe usar un host de compilación virtual y controlado, con las
+declaraciones estándar necesarias y los tipos publicados permitidos, sin
+resolución arbitraria de archivos, paquetes ni red. El type-checker por sí solo
+no demuestra todas las restricciones de runtime: por ejemplo, los tipos
+estructurales no garantizan que una decisión tenga exactamente una propiedad
+propia, `action`, y las claves de un mapa pueden calcularse dinámicamente.
+Para las restricciones que se quieran verificar antes de ejecutar, combinar el
+análisis de tipos con comprobaciones explícitas del AST y definir un subconjunto
+estático admitido. Si el validador no puede demostrar que una construcción
+cumple ese subconjunto, debe emitir un error de análisis no soportado, no
+ejecutarla para averiguarlo. El worker conserva siempre la validación runtime
+como autoridad final.
 
-La versión del compilador y los tipos de contrato deben estar fijados y
-compartidos por la validación del editor y la del endpoint de backtest, para
-evitar resultados distintos entre ambos caminos.
+El engine debe aplicar los límites existentes de tamaño y añadir límites de
+tiempo, memoria y frecuencia de solicitudes al validador. No hace falta
+arrancar un contenedor de backtest por cada edición; si el análisis se ejecuta
+en el servidor, un proceso restringido y terminable por timeout limita mejor
+el impacto de entradas patológicas.
+
+La versión del compilador, las declaraciones de tipos y las reglas estáticas
+deben estar fijadas y compartidas por la validación del editor y la del endpoint
+de backtest, para evitar resultados distintos entre ambos caminos. El navegador
+puede mostrar que una respuesta anterior quedó obsoleta, pero no sustituye la
+validación autoritativa del servidor.
 
 ### Feedback visual y sugerencias contextuales
 
@@ -212,7 +241,15 @@ Por eso:
 - Los diagnósticos se pueden recorrer con teclado y no dependen solo del color.
 - El endpoint de validación no ejecuta el source.
 - El endpoint de backtest rechaza source inválido aunque el cliente omita la
-  validación previa.
+  validación previa, y lo hace antes de encolar el job usando la misma
+  implementación y versión de tipos que el endpoint de validación.
 - Una respuesta de validación atrasada no reemplaza los diagnósticos del source
   más reciente.
 - Timeout, límite de tamaño y exceso de solicitudes se manejan de forma segura.
+- La validación no importa ni ejecuta el source de estrategia ni el código
+  ejecutable de los indicadores; el host del compilador no puede leer archivos
+  o paquetes ajenos al entorno de tipos permitido.
+- Se rechazan o diagnostican las construcciones dinámicas que queden fuera del
+  subconjunto estático admitido, sin intentar evaluarlas.
+- Los rangos de diagnóstico se aplican correctamente con caracteres fuera del
+  BMP y respetan el contrato de offsets UTF-16 semiabiertos.
