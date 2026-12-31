@@ -9,16 +9,17 @@ worker que realiza el backtest.
 
 ## Estado actual
 
-- `ui/src/components/StrategyCodeEditor.vue` emite cambios del editor, pero no
-  solicita diagnósticos al engine. La extensión de CodeMirror ofrece edición y
-  resaltado de TypeScript, no validación semántica.
-- `engine/src/backtestRequest.ts` valida el esquema del JSON, los UUID, los
-  timeframes de indicadores y límites básicos del source. No compara los
-  handlers de la estrategia con las declaraciones del request.
-- Al ejecutar el backtest, `engine/worker.ts` importa el source dentro del
-  worker. `engine/src/strategy.ts` valida la forma de `onTimeframeClose` y los
-  handlers; durante la evaluación se comprueba el formato de las decisiones y
-  falla una consulta de indicador que no esté disponible para ese timeframe.
+- `bin/strategy-lab/ui/src/components/StrategyCodeEditor.vue` emite cambios del
+  editor, pero no solicita diagnósticos al engine. La extensión de CodeMirror
+  ofrece edición y resaltado de TypeScript, no validación semántica.
+- `bin/strategy-lab/engine/src/backtestRequest.ts` valida el esquema del JSON,
+  los UUID, los timeframes de indicadores y límites básicos del source. No
+  compara los handlers de la estrategia con las declaraciones del request.
+- Al ejecutar el backtest, `bin/strategy-lab/engine/worker.ts` importa el source
+  dentro del worker. `bin/strategy-lab/engine/src/strategy.ts` valida la forma
+  de `onTimeframeClose` y los handlers; durante la evaluación se comprueba el
+  formato de las decisiones y falla una consulta de indicador que no esté
+  disponible para ese timeframe.
 - El código ejecutable ya corre en un worker aislado. La validación rápida
   descrita aquí todavía no existe.
 
@@ -61,15 +62,25 @@ estrategia. Puede recibir el source y las declaraciones que afectan al contrato:
 }
 ```
 
-Se recomienda que `timeframes` sea una declaración explícita. Actualmente la
-UI representa los timeframes seleccionados como claves de `indicators`, incluso
-cuando su lista está vacía; al introducir el campo explícito, el engine debe
-comprobar que los timeframes sean válidos y que cada clave de `indicators`
-pertenezca a `timeframes`.
+`timeframes` es la declaración explícita de los timeframes seleccionados.
+Actualmente la UI los representa como claves de `indicators`, incluso cuando su
+lista está vacía. Para evitar dos interpretaciones del mismo request, el engine
+debe comprobar que:
+
+- `timeframes` no esté vacío, contenga timeframes válidos y no tenga duplicados;
+- `indicators` tenga exactamente una clave por cada timeframe declarado,
+  también cuando no haya indicadores seleccionados;
+- cada lista de indicadores contenga UUID válidos y sin duplicados. El mismo
+  UUID sí puede aparecer en timeframes distintos.
+
+El límite de tamaño del request y del source debe aplicarse antes de resolver
+contratos o iniciar el análisis.
 
 Una ruta posible es
-`POST /api/strategy-lab/engine/strategies/validate`. La respuesta debe ser
-diagnósticos estructurados, sin repetir el source:
+`POST /api/strategy-lab/engine/strategies/validate`. La respuesta debe contener
+diagnósticos estructurados, sin repetir el source. Si el análisis termina, tanto
+un resultado válido como uno inválido se responden con HTTP `200`; `valid` es
+`true` o `false` según los diagnósticos. Por ejemplo:
 
 ```json
 {
@@ -88,24 +99,54 @@ diagnósticos estructurados, sin repetir el source:
 
 Los rangos `start` y `end` son offsets desde cero, en unidades UTF-16, con rango
 semiabierto `[start, end)`, para poder aplicarlos directamente en CodeMirror.
-Los mensajes no deben incluir el source completo ni información interna del
-servidor. `valid` es `true` si y solo si no hay diagnósticos con severidad
-`error`; las advertencias y la información no lo cambian ni bloquean el
-backtest. Los diagnósticos pueden incluir acciones opcionales de ayuda.
+Deben estar dentro de `[0, source.length]` y `end` no puede ser menor que
+`start`. Los mensajes no deben incluir el source completo ni información
+interna del servidor. `valid` es `true` si y solo si no hay diagnósticos con
+severidad `error`; las advertencias y la información no lo cambian ni bloquean
+el backtest. Los diagnósticos pueden incluir acciones opcionales de ayuda.
+
+Si no se pudo completar el análisis —por ejemplo, porque no se pudo resolver el
+contrato publicado de un indicador, se agotó el timeout o falló el proceso del
+type-checker—, el endpoint debe responder con HTTP `503` y un error estructurado
+como:
+
+```json
+{
+  "code": "VALIDATION_UNAVAILABLE",
+  "message": "No se pudo validar el código."
+}
+```
+
+No debe responder `valid: true` ni convertir el fallo en un diagnóstico de
+código inválido. Los errores de tamaño y frecuencia pueden usar `413` y `429`,
+respectivamente. Ninguna respuesta de error debe incluir el source ni detalles
+internos.
+
+El endpoint de backtest debe usar el mismo resultado de validación antes de
+crear o publicar el job. Si el source es inválido, debe responder `422` con los
+mismos diagnósticos y no crear el job; si la validación no está disponible, debe
+responder `503` y tampoco encolarlo.
 
 ### Comprobaciones estáticas
 
-Usar un parser y type-checker de TypeScript fijado por versión, con tipos de
-contrato generados a partir del request y de los contratos publicados de
-indicadores. Los contratos deben proporcionar una representación segura
-exclusivamente de tipos —por ejemplo, declaraciones `.d.ts` versionadas o un
-esquema validado del que se generen— que publique los `codeId`, las formas de
-salida y su nulabilidad. No tratar el `contractTs` ejecutable de un indicador
-como declaración de tipos ni importarlo o ejecutarlo durante la validación.
-Como mínimo, comprobar:
+Usar un parser y type-checker de TypeScript fijado por versión, con opciones de
+compilación fijadas (`strict`, `noEmit` y sin resolución automática de
+paquetes) y tipos de contrato generados a partir del request y de los contratos
+publicados de indicadores. Los contratos deben proporcionar una representación
+segura exclusivamente de tipos —por ejemplo, un esquema validado del que se
+generen declaraciones virtuales— que publique los `codeId`, las formas de
+salida y su nulabilidad.
+
+La representación de tipos debe publicarse de forma inmutable junto con la
+revisión ejecutable del indicador y quedar vinculada a ella por versión y
+digest verificados por el engine. Así se evita validar contra tipos obsoletos o
+correspondientes a otro `contractTs`. No tratar el `contractTs` ejecutable como
+declaración de tipos ni importarlo o ejecutarlo durante la validación. Como
+mínimo, comprobar:
 
 - sintaxis y errores de tipos;
-- que el único export permitido sea `onTimeframeClose`;
+- que el módulo resultante del wrapper exporte únicamente
+  `onTimeframeClose`;
 - que el mapa tenga al menos un handler y sus claves sean timeframes válidos y
   declarados en el request;
 - que los handlers sean síncronos y tengan el tipo de contexto correcto para su
@@ -129,17 +170,35 @@ cumple ese subconjunto, debe emitir un error de análisis no soportado, no
 ejecutarla para averiguarlo. El worker conserva siempre la validación runtime
 como autoridad final.
 
+Para que el subconjunto inicial sea verificable y predecible, se recomienda
+admitir una única declaración ejecutable superior `const onTimeframeClose` cuyo
+inicializador sea un literal de objeto. Sus claves deben ser propiedades
+estáticas que nombren timeframes válidos; sus valores, funciones flecha o
+funciones síncronas. Se deben rechazar spreads, claves calculadas, getters,
+mutaciones del mapa después de declararlo, imports estáticos o dinámicos,
+`require` y mecanismos de evaluación dinámica como `eval` o `Function` en
+cualquier parte del source. Se permiten declaraciones de tipos auxiliares en el
+source, pero no otras instrucciones ejecutables en el nivel superior. Los tipos
+también pueden proceder exclusivamente del preludio virtual autorizado. El
+wrapper que añade la exportación para el worker debe ser el mismo que usa el
+análisis estático al construir el módulo virtual. Este subconjunto puede
+ampliarse en versiones posteriores junto con pruebas.
+
 El engine debe aplicar los límites existentes de tamaño y añadir límites de
 tiempo, memoria y frecuencia de solicitudes al validador. No hace falta
 arrancar un contenedor de backtest por cada edición; si el análisis se ejecuta
 en el servidor, un proceso restringido y terminable por timeout limita mejor
-el impacto de entradas patológicas.
+el impacto de entradas patológicas. También se deben limitar la cantidad de
+diagnósticos, la longitud de cada mensaje y el tamaño total de la respuesta. Si
+se alcanza un límite, la respuesta debe indicarlo explícitamente —por ejemplo,
+con `diagnosticsTruncated: true`— sin cambiar el valor correcto de `valid`.
 
 La versión del compilador, las declaraciones de tipos y las reglas estáticas
 deben estar fijadas y compartidas por la validación del editor y la del endpoint
-de backtest, para evitar resultados distintos entre ambos caminos. El navegador
-puede mostrar que una respuesta anterior quedó obsoleta, pero no sustituye la
-validación autoritativa del servidor.
+de backtest, junto con las opciones del compilador, el preludio estándar
+permitido y el wrapper del source, para evitar resultados distintos entre ambos
+caminos. El navegador puede mostrar que una respuesta anterior quedó obsoleta,
+pero no sustituye la validación autoritativa del servidor.
 
 ### Feedback visual y sugerencias contextuales
 
@@ -197,8 +256,8 @@ esa regla deberá añadirse explícitamente a las comprobaciones y pruebas.
 - Solicitar validación tras aproximadamente 300–500 ms sin cambios.
 - Cancelar solicitudes anteriores o ignorar respuestas cuyo source ya no
   coincida con el contenido actual.
-- Mostrar estados diferenciados de validando, válido y errores; no bloquear la
-  escritura.
+- Mostrar estados diferenciados de validando, válido, inválido y no se pudo
+  validar; no bloquear la escritura.
 - Tratar errores de red o timeout como “no se pudo validar”, no como código
   válido.
 - Mantener separado el estado de conexión/validación del estado visual del
@@ -240,15 +299,25 @@ Por eso:
   y no se aplica si quedó obsoleta.
 - Los diagnósticos se pueden recorrer con teclado y no dependen solo del color.
 - El endpoint de validación no ejecuta el source.
+- El endpoint de validación devuelve resultados completos como `200` y
+  distingue la indisponibilidad con `503`; nunca informa código válido cuando
+  no se completó el análisis.
 - El endpoint de backtest rechaza source inválido aunque el cliente omita la
   validación previa, y lo hace antes de encolar el job usando la misma
   implementación y versión de tipos que el endpoint de validación.
+- Un fallo al validar en el endpoint de backtest no crea ni publica un job.
 - Una respuesta de validación atrasada no reemplaza los diagnósticos del source
   más reciente.
 - Timeout, límite de tamaño y exceso de solicitudes se manejan de forma segura.
+- Una respuesta con muchos errores queda acotada y señala si se truncaron los
+  diagnósticos.
 - La validación no importa ni ejecuta el source de estrategia ni el código
   ejecutable de los indicadores; el host del compilador no puede leer archivos
   o paquetes ajenos al entorno de tipos permitido.
+- La representación de tipos publicada corresponde a la misma revisión
+  inmutable del indicador y se rechaza si su versión o digest no coincide.
+- Timeframes duplicados, desconocidos o inconsistentes con las claves de
+  `indicators` se rechazan.
 - Se rechazan o diagnostican las construcciones dinámicas que queden fuera del
   subconjunto estático admitido, sin intentar evaluarlas.
 - Los rangos de diagnóstico se aplican correctamente con caracteres fuera del
