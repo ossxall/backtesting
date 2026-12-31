@@ -30,6 +30,41 @@ const rsiFixture: IndicatorModule = {
 
 const rsiImplementations = new Map([["rsi", rsiFixture]]);
 
+const typedFixture: IndicatorModule = {
+  definition: {
+    id: "typed",
+    version: "2.0.0",
+    contractSchemaVersion: 2,
+    visualAllowsNull: true,
+    outputSchema: {
+      momentum: {
+        kind: "series",
+        valueType: "number",
+        nullable: false,
+      },
+    },
+  },
+  run({ ohlcvData }) {
+    return {
+      schemaVersion: 2,
+      outputSchema: {
+        momentum: {
+          kind: "series",
+          valueType: "number",
+          nullable: false,
+        },
+      },
+      outputs: {
+        momentum: {
+          kind: "series",
+          values: ohlcvData.map(({ close }) => close),
+        },
+      },
+      visual: null,
+    };
+  },
+};
+
 function candles(count: number, timeframeMs: number): Candle[] {
   return Array.from({ length: count }, (_, index) => ({
     index,
@@ -107,6 +142,64 @@ describe("indicator contract", () => {
         oversoldLevel: 30,
       });
     }
+  });
+
+  test("validates v2 schemas at execution without adding them to output snapshots", async () => {
+    const [indicator] = await runIndicators({
+      "1m": candles(3, 60_000),
+    }, {
+      indicators: { "1m": ["typed"] },
+    }, new Map([["typed", typedFixture]]));
+
+    expect(indicator?.schemaVersion).toBe(2);
+    expect(indicator?.outputs).toEqual({
+      momentum: {
+        kind: "series",
+        values: [101, 102, 103],
+      },
+    });
+    expect(indicator?.outputs).not.toHaveProperty("outputSchema");
+
+    const changedSchema: IndicatorModule = {
+      ...typedFixture,
+      run({ ohlcvData }) {
+        const result = typedFixture.run({ ChartGenerator: null, ohlcvData });
+        return {
+          ...result,
+          outputSchema: {
+            momentum: {
+              kind: "series",
+              valueType: "number",
+              nullable: true,
+            },
+          },
+        };
+      },
+    };
+    await expect(runIndicators({
+      "1m": candles(3, 60_000),
+    }, {
+      indicators: { "1m": ["typed"] },
+    }, new Map([["typed", changedSchema]]))).rejects.toThrow(/differs from its published schema/);
+
+    const nullOutput: IndicatorModule = {
+      ...typedFixture,
+      run({ ohlcvData }) {
+        return {
+          schemaVersion: 2,
+          outputSchema: typedFixture.definition.outputSchema,
+          outputs: {
+            momentum: { kind: "series", values: ohlcvData.map(() => null) },
+          },
+          visual: null,
+        };
+      },
+    };
+    await expect(runIndicators({
+      "1m": candles(3, 60_000),
+    }, {
+      indicators: { "1m": ["typed"] },
+    }, new Map([["typed", nullOutput]]))).rejects.toThrow(/violates its output schema/);
   });
 
   test("rejects unknown configured indicators", async () => {

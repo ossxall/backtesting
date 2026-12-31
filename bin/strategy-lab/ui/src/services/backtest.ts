@@ -3,9 +3,21 @@ import type { BacktestConfig } from './backtestConfig'
 export type BacktestSummary = {
   id: string
   candles: Record<string, number>
-  indicators: Array<{ id: string; timeframe: string; version: string }>
+  indicators: Array<{
+    id: string
+    timeframe: string
+    version: string
+    schemaVersion: number
+    outputSchema?: IndicatorOutputSchema
+  }>
   decisions: number
 }
+
+type IndicatorOutputSchema = Readonly<Record<string, {
+  kind: 'series'
+  valueType: 'number'
+  nullable: boolean
+}>>
 
 export async function submitBacktest(config: BacktestConfig): Promise<BacktestSummary> {
   const response = await postBacktest(config)
@@ -136,11 +148,32 @@ function apiError(payload: unknown, status: number): Error {
 }
 
 function isIndicatorSummary(value: unknown): value is BacktestSummary['indicators'][number] {
-  return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    typeof value.timeframe === 'string' &&
-    typeof value.version === 'string'
+  if (
+    !isRecord(value) ||
+    typeof value.id !== 'string' ||
+    typeof value.timeframe !== 'string' ||
+    typeof value.version !== 'string' ||
+    ![1, 2].includes(value.schemaVersion as number)
+  ) {
+    return false
+  }
+  return value.schemaVersion === 1
+    ? !Object.hasOwn(value, 'outputSchema')
+    : isOutputSchema(value.outputSchema)
+}
+
+function isOutputSchema(value: unknown): value is IndicatorOutputSchema {
+  if (!isRecord(value)) return false
+  return Object.entries(value).every(([name, descriptor]) =>
+    /^[A-Za-z][A-Za-z0-9_]*$/.test(name) &&
+    isRecord(descriptor) &&
+    Object.keys(descriptor).length === 3 &&
+    Object.hasOwn(descriptor, 'kind') &&
+    Object.hasOwn(descriptor, 'valueType') &&
+    Object.hasOwn(descriptor, 'nullable') &&
+    descriptor.kind === 'series' &&
+    descriptor.valueType === 'number' &&
+    typeof descriptor.nullable === 'boolean'
   )
 }
 

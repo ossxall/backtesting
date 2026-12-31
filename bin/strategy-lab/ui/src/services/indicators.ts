@@ -5,6 +5,11 @@ export type PublishedIndicator = {
   description: string
   sha256: string
   contractSchemaVersion: number
+  outputSchema: Readonly<Record<string, {
+    kind: 'series'
+    valueType: 'number'
+    nullable: boolean
+  }>> | null
   createdAt: string
 }
 
@@ -46,7 +51,27 @@ function isPublishedIndicator(value: unknown): value is PublishedIndicator {
     typeof indicator.name === 'string' &&
     typeof indicator.description === 'string' &&
     typeof indicator.sha256 === 'string' &&
-    Number.isInteger(indicator.contractSchemaVersion) &&
+    [1, 2].includes(indicator.contractSchemaVersion as number) &&
+    (indicator.contractSchemaVersion === 1
+      ? indicator.outputSchema === null
+      : isOutputSchema(indicator.outputSchema)) &&
     typeof indicator.createdAt === 'string'
+  )
+}
+
+function isOutputSchema(value: unknown): value is NonNullable<PublishedIndicator['outputSchema']> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  return Object.entries(value).every(([name, descriptor]) =>
+    /^[A-Za-z][A-Za-z0-9_]*$/.test(name) &&
+    descriptor !== null &&
+    typeof descriptor === 'object' &&
+    !Array.isArray(descriptor) &&
+    Object.keys(descriptor).length === 3 &&
+    'kind' in descriptor &&
+    descriptor.kind === 'series' &&
+    'valueType' in descriptor &&
+    descriptor.valueType === 'number' &&
+    'nullable' in descriptor &&
+    typeof descriptor.nullable === 'boolean'
   )
 }

@@ -4,6 +4,11 @@ import { canonicalJson } from "./canonical.ts";
 import { isSupportedCodeId } from "./dependencies.ts";
 import { toOhlcvData } from "./dataset.ts";
 import {
+  isOutputSchema,
+  outputSchemasEqual,
+  validateSchemaOutputs,
+} from "./outputSchema.ts";
+import {
   TIMEFRAMES,
   type BacktestConfig,
   type IndicatorMetadata,
@@ -56,6 +61,8 @@ async function loadDefinition(path: string, id: string): Promise<LoadedIndicator
   const metadata: IndicatorMetadata = {
     id: declaredMetadata.id,
     version: declaredMetadata.version,
+    contractSchemaVersion: declaredMetadata.contractSchemaVersion,
+    outputSchema: declaredMetadata.outputSchema,
     parameters: declaredMetadata.parameters ?? {},
     outputNullability: declaredMetadata.outputNullability ?? {},
     visualAllowsNull: declaredMetadata.visualAllowsNull ?? false,
@@ -223,17 +230,53 @@ function canonicalizeOutput(
 ): IndicatorOutput {
   if (!result || typeof result !== "object") throw new TypeError(`Indicator ${indicator.metadata.id} returned no result.`);
   const output = result as Record<string, unknown>;
-  if (output.schemaVersion !== 1 || !output.outputs || typeof output.outputs !== "object" || Array.isArray(output.outputs)) {
+  const expectedSchemaVersion = indicator.metadata.contractSchemaVersion ?? 1;
+  if (
+    expectedSchemaVersion === 2 &&
+    Object.getPrototypeOf(output) !== Object.prototype &&
+    Object.getPrototypeOf(output) !== null
+  ) {
+    throw new TypeError(`Indicator ${indicator.metadata.id} result must be a plain JSON object.`);
+  }
+  if (
+    output.schemaVersion !== expectedSchemaVersion ||
+    !output.outputs ||
+    typeof output.outputs !== "object" ||
+    Array.isArray(output.outputs)
+  ) {
     throw new TypeError(`Indicator ${indicator.metadata.id} returned an invalid result schema.`);
+  }
+  if (expectedSchemaVersion === 2) {
+    if (
+      !hasExactKeys(output, ["schemaVersion", "outputSchema", "outputs", "visual"]) ||
+      !isOutputSchema(indicator.metadata.outputSchema) ||
+      !isOutputSchema(output.outputSchema) ||
+      !outputSchemasEqual(output.outputSchema, indicator.metadata.outputSchema)
+    ) {
+      throw new TypeError(
+        `Indicator ${indicator.metadata.id} returned an outputSchema that differs from its published schema.`,
+      );
+    }
+  } else if (expectedSchemaVersion !== 1 || indicator.metadata.outputSchema !== undefined) {
+    throw new TypeError(`Indicator ${indicator.metadata.id} has unsupported published schema metadata.`);
   }
   const outputs = output.outputs as Record<string, unknown>;
   if (Object.getPrototypeOf(outputs) !== Object.prototype && Object.getPrototypeOf(outputs) !== null) {
     throw new TypeError(`Indicator ${indicator.metadata.id} outputs must be a plain JSON object.`);
   }
-  for (const [name, value] of Object.entries(outputs)) {
-    const nullable = indicator.metadata.outputNullability?.[name] === true;
-    validateJson(value, `outputs.${name}`, nullable);
-    validateAlignedSeries(value, length, `outputs.${name}`);
+  if (expectedSchemaVersion === 2) {
+    validateSchemaOutputs(
+      indicator.metadata.outputSchema!,
+      outputs,
+      length,
+      `indicator.${indicator.metadata.id}.outputs`,
+    );
+  } else {
+    for (const [name, value] of Object.entries(outputs)) {
+      const nullable = indicator.metadata.outputNullability?.[name] === true;
+      validateJson(value, `outputs.${name}`, nullable);
+      validateAlignedSeries(value, length, `outputs.${name}`);
+    }
   }
   if (Buffer.byteLength(JSON.stringify(outputs)) > MAX_INDICATOR_OUTPUT_BYTES) {
     throw new RangeError(`Indicator ${indicator.metadata.id} output exceeds the size limit.`);
@@ -249,10 +292,19 @@ function canonicalizeOutput(
     ...(indicator.contractHash ? { contractHash: indicator.contractHash } : {}),
     timeframe,
     parameters: {},
-    schemaVersion: 1,
+    schemaVersion: expectedSchemaVersion,
+    ...(expectedSchemaVersion === 2
+      ? { outputSchema: indicator.metadata.outputSchema }
+      : {}),
     outputs: JSON.parse(JSON.stringify(outputs)) as Record<string, unknown>,
     visual: JSON.parse(serialized) as unknown,
   };
+}
+
+function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
+  const actual = Object.keys(value);
+  return actual.length === expected.length &&
+    expected.every((key) => Object.hasOwn(value, key));
 }
 
 export function valueAtIndex(value: unknown, index: number, length: number): unknown {
@@ -306,7 +358,7 @@ export async function runIndicators(
 }
 
 export function indicatorIdentity(indicators: readonly IndicatorOutput[]): unknown {
-  return indicators.map(({ id, codeId, version, timeframe, parameters, schemaVersion, outputs, contractHash }) => ({
+  return indicators.map(({ id, codeId, version, timeframe, parameters, schemaVersion, outputSchema, outputs, contractHash }) => ({
     id,
     ...(codeId ? { codeId } : {}),
     version,
@@ -314,6 +366,7 @@ export function indicatorIdentity(indicators: readonly IndicatorOutput[]): unkno
     timeframe,
     parameters,
     schemaVersion,
+    ...(outputSchema ? { outputSchema } : {}),
     outputKeys: Object.keys(outputs).sort(),
   }));
 }

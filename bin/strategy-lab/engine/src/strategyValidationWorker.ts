@@ -6,6 +6,10 @@ import {
   type StrategyDiagnostic,
 } from "./strategyValidation.ts";
 import { TIMEFRAMES, type Timeframe } from "./types.ts";
+import {
+  isOutputSchema,
+  type IndicatorOutputSchema,
+} from "./outputSchema.ts";
 
 interface WorkerScope {
   onmessage: ((event: MessageEvent<StrategyAnalysisInput>) => void) | null;
@@ -63,13 +67,25 @@ export function analyzeStrategy(input: StrategyAnalysisInput) {
 
   const selectedCodeIds = new Map<Timeframe, string[]>();
   const contractById = new Map(contracts.map((contract) => [contract.id.toLowerCase(), contract]));
+  const selectedContracts = new Map<
+    Timeframe,
+    Array<{
+      codeId: string;
+      contractSchemaVersion: number;
+      outputSchema?: IndicatorOutputSchema;
+    }>
+  >();
   for (const timeframe of TIMEFRAMES) {
-    selectedCodeIds.set(
-      timeframe,
-      (indicators[timeframe] ?? [])
-        .map((id) => contractById.get(id.toLowerCase())?.codeId)
-        .filter((codeId): codeId is string => codeId !== undefined),
-    );
+    const timeframeContracts = (indicators[timeframe] ?? [])
+      .map((id) => contractById.get(id.toLowerCase()))
+      .filter((contract) => contract !== undefined)
+      .map((contract) => ({
+        codeId: contract.codeId,
+        contractSchemaVersion: contract.contractSchemaVersion,
+        ...(contract.outputSchema ? { outputSchema: contract.outputSchema } : {}),
+      }));
+    selectedContracts.set(timeframe, timeframeContracts);
+    selectedCodeIds.set(timeframe, timeframeContracts.map(({ codeId }) => codeId));
   }
 
   const handlers = declaration.initializer.properties;
@@ -93,7 +109,7 @@ export function analyzeStrategy(input: StrategyAnalysisInput) {
     });
   }
 
-  const prelude = getPrelude(timeframes, selectedCodeIds);
+  const prelude = getPrelude(timeframes, selectedContracts);
   const typeAnnotation = ": __SLHandlerMap";
   const checkedSource = addHandlerMapType(source, declaration.name.end, prelude, typeAnnotation);
   diagnostics.push(...checkTypes(
@@ -325,6 +341,19 @@ function inspectPublishedIndicators(
       .filter((contract) => contract !== undefined);
     const seen = new Set<string>();
     for (const contract of selected) {
+      if (
+        ![1, 2].includes(contract.contractSchemaVersion) ||
+        (contract.contractSchemaVersion === 1 && contract.outputSchema !== undefined) ||
+        (contract.contractSchemaVersion === 2 && !isOutputSchema(contract.outputSchema))
+      ) {
+        diagnostics.push({
+          severity: "error",
+          code: "INDICATOR_SCHEMA_METADATA_INVALID",
+          message: `Published indicator '${contract.codeId}' has invalid output schema metadata.`,
+          start: sourceLength,
+          end: sourceLength,
+        });
+      }
       const key = contract.codeId.toLowerCase();
       if (seen.has(key)) {
         diagnostics.push({
@@ -342,25 +371,43 @@ function inspectPublishedIndicators(
 
 function getPrelude(
   timeframes: readonly Timeframe[],
-  codeIds: ReadonlyMap<Timeframe, readonly string[]>,
+  contracts: ReadonlyMap<
+    Timeframe,
+    readonly {
+      codeId: string;
+      contractSchemaVersion: number;
+      outputSchema?: IndicatorOutputSchema;
+    }[]
+  >,
 ): string {
-  // Published contract schema v1 guarantees string-keyed series<number | null>
-  // outputs. This declaration is derived only from the verified schema version
-  // and immutable source digest; contractTs is never parsed, loaded, or run here.
   const timeframeLiterals = TIMEFRAMES.map((timeframe) => JSON.stringify(timeframe)).join(" | ");
   const lines = [
     `type __SLTimeframe = ${timeframeLiterals};`,
     `type __SLDecision = { action: "BUY" | "SELL" | "HOLD" };`,
     `type __SLCandle = { index: number; time: number; open: number; high: number; low: number; close: number; volume: number };`,
-    `type __SLSnapshot<T extends string> = { current: Readonly<Record<string, number | null>> | null; previous: Readonly<Record<string, number | null>> | null };`,
+    `type __SLSnapshot<T extends object> = { current: Readonly<T> | null; previous: Readonly<T> | null };`,
   ];
   for (const timeframe of TIMEFRAMES) {
-    const selected = [...new Set(codeIds.get(timeframe) ?? [])];
+    const selected = [...new Map(
+      (contracts.get(timeframe) ?? []).map((contract) => [contract.codeId, contract]),
+    ).values()].sort((left, right) =>
+      left.codeId < right.codeId ? -1 : left.codeId > right.codeId ? 1 : 0
+    );
     const keyType = selected.length
-      ? selected.map((codeId) => JSON.stringify(codeId)).join(" | ")
+      ? selected.map(({ codeId }) => JSON.stringify(codeId)).join(" | ")
       : "never";
+    const overloads = selected.map((contract, index) => {
+      const outputType = `__SLOutputs_${timeframe.replace(/\W/g, "_")}_${index}`;
+      const outputShape = contract.contractSchemaVersion === 2 && contract.outputSchema
+        ? `{ ${Object.entries(contract.outputSchema).map(([name, descriptor]) =>
+          `${JSON.stringify(name)}: number${descriptor.nullable ? " | null" : ""}`
+        ).join("; ")} }`
+        : `Readonly<Record<string, number | null>>`;
+      lines.push(`type ${outputType} = ${outputShape};`);
+      return `get(codeId: ${JSON.stringify(contract.codeId)}): __SLSnapshot<${outputType}>;`;
+    });
     lines.push(
-      `type __SLIndicators_${timeframe.replace(/\W/g, "_")} = Omit<ReadonlyMap<${keyType}, __SLSnapshot<${keyType}>>, "get"> & { get(codeId: ${keyType}): __SLSnapshot<${keyType}> };`,
+      `type __SLIndicators_${timeframe.replace(/\W/g, "_")} = Omit<ReadonlyMap<${keyType}, unknown>, "get"> & { ${overloads.length ? overloads.join(" ") : `get(codeId: never): never;`} };`,
     );
     lines.push(
       `type __SLTimeframeSnapshot_${timeframe.replace(/\W/g, "_")} = { candle: __SLCandle | null; isNewCandle: boolean; indicators: __SLIndicators_${timeframe.replace(/\W/g, "_")} };`,

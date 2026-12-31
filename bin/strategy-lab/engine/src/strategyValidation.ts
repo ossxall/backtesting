@@ -74,6 +74,9 @@ export async function validateStrategySource(
           codeId: contract.codeId,
           sha256: contract.sha256,
           contractSchemaVersion: contract.contractSchemaVersion,
+          ...(contract.outputSchema
+            ? { outputSchema: contract.outputSchema }
+            : {}),
         })),
       });
     } catch {
@@ -157,6 +160,6 @@ export interface StrategyAnalysisInput {
   indicators: Partial<Record<Timeframe, string[]>>;
   contracts: readonly Pick<
     PublishedIndicatorContract,
-    "id" | "codeId" | "sha256" | "contractSchemaVersion"
+    "id" | "codeId" | "sha256" | "contractSchemaVersion" | "outputSchema"
   >[];
 }

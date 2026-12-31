@@ -190,6 +190,57 @@ const onTimeframeClose = { "1m": () => undefined };`),
     expect(result.diagnostics).toEqual([]);
   });
 
+  test("uses published v2 schemas for exact output keys and nullability", async () => {
+    const indicatorId = "c2f12410-ef8b-45c2-b648-796eb4da14a3";
+    const contract = {
+      id: indicatorId,
+      codeId: "RSI_TYPED_V2",
+      contractTs: "not read as declarations",
+      sha256: "b".repeat(64),
+      contractSchemaVersion: 2,
+      outputSchema: {
+        rsi: { kind: "series" as const, valueType: "number" as const, nullable: true },
+        signal: { kind: "series" as const, valueType: "number" as const, nullable: false },
+      },
+    };
+    const invalid = await validateStrategySource({
+      timeframes: ["1m"],
+      indicators: { "1m": [indicatorId] },
+      strategy: {
+        source: `const onTimeframeClose = {
+  "1m": ({ indicators }) => {
+    const snapshot = indicators.get("RSI_TYPED_V2");
+    if (!snapshot?.current) return;
+    const rsi: number = snapshot.current.rsi;
+    const missing = snapshot.current.unknownOutput;
+    return rsi > missing ? { action: "BUY" } : undefined;
+  },
+};`,
+      },
+    }, new Map([[indicatorId, contract]]));
+    expect(invalid.valid).toBe(false);
+    expect(invalid.diagnostics.some((diagnostic) => diagnostic.code === "TS2322")).toBe(true);
+    expect(invalid.diagnostics.some((diagnostic) => diagnostic.code === "TS2339")).toBe(true);
+
+    const valid = await validateStrategySource({
+      timeframes: ["1m"],
+      indicators: { "1m": [indicatorId] },
+      strategy: {
+        source: `const onTimeframeClose = {
+  "1m": ({ indicators }) => {
+    const snapshot = indicators.get("RSI_TYPED_V2");
+    if (!snapshot?.current || snapshot.current.rsi === null) return;
+    return snapshot.current.signal > snapshot.current.rsi
+      ? { action: "BUY" }
+      : undefined;
+  },
+};`,
+      },
+    }, new Map([[indicatorId, contract]]));
+    expect(valid.valid).toBe(true);
+    expect(valid.diagnostics).toEqual([]);
+  });
+
   test("bounds large diagnostic responses without changing valid", async () => {
     const imports = Array.from({ length: 130 }, (_, index) =>
       `import "unavailable-${index}";`

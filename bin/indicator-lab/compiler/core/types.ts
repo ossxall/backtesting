@@ -10,11 +10,32 @@ export interface IndicatorSeriesOutput {
   readonly values: readonly (number | null)[];
 }
 
-export interface IndicatorContractResult {
+export interface IndicatorOutputSchema {
+  readonly kind: "series";
+  readonly valueType: "number";
+  readonly nullable: boolean;
+}
+
+export type IndicatorOutputSchemaMap = Readonly<
+  Record<string, IndicatorOutputSchema>
+>;
+
+export interface IndicatorContractResultV1 {
   readonly schemaVersion: 1;
   readonly outputs: Readonly<Record<string, IndicatorSeriesOutput>>;
   readonly visual: ChartDocument | null;
 }
+
+export interface IndicatorContractResultV2 {
+  readonly schemaVersion: 2;
+  readonly outputSchema: IndicatorOutputSchemaMap;
+  readonly outputs: Readonly<Record<string, IndicatorSeriesOutput>>;
+  readonly visual: ChartDocument | null;
+}
+
+export type IndicatorContractResult =
+  | IndicatorContractResultV1
+  | IndicatorContractResultV2;
 
 export interface CompileSuccess {
   ok: true;

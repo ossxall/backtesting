@@ -142,11 +142,58 @@ describe("backtest HTTP request validation", () => {
     });
   });
 
+  test("accepts v2 published metadata only when its output schema is valid", async () => {
+    const contractTs = "export function run() { return {}; }";
+    const outputSchema = {
+      rsi: { kind: "series" as const, valueType: "number" as const, nullable: true },
+    };
+    const resolved = await resolvePublishedIndicatorContracts(
+      requestWithIndicators(),
+      "http://127.0.0.1:3003",
+      async () => Response.json({
+        id: indicatorId,
+        contractTs,
+        sha256: sha256(contractTs),
+        codeId: "RSI_V2",
+        contractSchemaVersion: 2,
+        outputSchema,
+      }),
+    );
+    expect(resolved.get(indicatorId)).toEqual({
+      id: indicatorId,
+      codeId: "RSI_V2",
+      contractTs,
+      sha256: sha256(contractTs),
+      contractSchemaVersion: 2,
+      outputSchema,
+    });
+
+    for (const invalidSchema of [
+      null,
+      { "invalid-key": { kind: "series", valueType: "number", nullable: true } },
+      { rsi: { kind: "series", valueType: "string", nullable: true } },
+      { rsi: { kind: "series", valueType: "number" } },
+    ]) {
+      await expect(resolvePublishedIndicatorContracts(
+        requestWithIndicators(),
+        "http://127.0.0.1:3003",
+        async () => Response.json({
+          id: indicatorId,
+          contractTs,
+          sha256: sha256(contractTs),
+          codeId: "RSI_V2",
+          contractSchemaVersion: 2,
+          outputSchema: invalidSchema,
+        }),
+      )).rejects.toBeInstanceOf(BacktestRequestError);
+    }
+  });
+
   test("rejects an ID mismatch, unsupported schema, and content with a bad digest", async () => {
     const request = requestWithIndicators();
     const responses = [
       { id: "00000000-0000-4000-8000-000000000000", codeId: "RSI_V1", contractTs: "x", sha256: sha256("x"), contractSchemaVersion: 1 },
-      { id: indicatorId, codeId: "RSI_V1", contractTs: "x", sha256: sha256("x"), contractSchemaVersion: 2 },
+      { id: indicatorId, codeId: "RSI_V1", contractTs: "x", sha256: sha256("x"), contractSchemaVersion: 3 },
       { id: indicatorId, codeId: "RSI_V1", contractTs: "changed", sha256: sha256("original"), contractSchemaVersion: 1 },
     ];
 

@@ -1,5 +1,9 @@
 import { sha256 } from "./canonical.ts";
 import { isSupportedCodeId } from "./dependencies.ts";
+import {
+  isOutputSchema,
+  type IndicatorOutputSchema,
+} from "./outputSchema.ts";
 import { TIMEFRAMES, type Timeframe } from "./types.ts";
 
 export const MAX_BACKTEST_REQUEST_BYTES = 256_000;
@@ -8,7 +12,7 @@ export const MAX_INDICATOR_CONTRACT_BYTES = 200_000;
 export const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const INDICATOR_RESPONSE_BYTES = MAX_INDICATOR_CONTRACT_BYTES + 16_384;
+const INDICATOR_RESPONSE_BYTES = 2 * MAX_INDICATOR_CONTRACT_BYTES + 16_384;
 
 export class BacktestRequestError extends Error {
   constructor(
@@ -37,6 +41,7 @@ export interface PublishedIndicatorContract {
   contractTs: string;
   sha256: string;
   contractSchemaVersion: number;
+  outputSchema?: IndicatorOutputSchema;
 }
 
 export type HttpFetch = (
@@ -316,7 +321,11 @@ async function parsePublishedContract(
     new TextEncoder().encode(value.contractTs).byteLength > MAX_INDICATOR_CONTRACT_BYTES ||
     typeof value.sha256 !== "string" ||
     !/^[a-f0-9]{64}$/i.test(value.sha256) ||
-    value.contractSchemaVersion !== 1
+    ![1, 2].includes(value.contractSchemaVersion as number) ||
+    (value.contractSchemaVersion === 1 &&
+      value.outputSchema !== null &&
+      value.outputSchema !== undefined) ||
+    (value.contractSchemaVersion === 2 && !isOutputSchema(value.outputSchema))
   ) {
     throw new BacktestRequestError(
       `Published indicator returned an invalid or unsupported contract for ${label}.`,
@@ -334,7 +343,10 @@ async function parsePublishedContract(
     codeId: value.codeId,
     contractTs: value.contractTs,
     sha256: value.sha256.toLowerCase(),
-    contractSchemaVersion: value.contractSchemaVersion,
+    contractSchemaVersion: value.contractSchemaVersion as number,
+    ...(value.contractSchemaVersion === 2
+      ? { outputSchema: value.outputSchema as IndicatorOutputSchema }
+      : {}),
   };
 }
 

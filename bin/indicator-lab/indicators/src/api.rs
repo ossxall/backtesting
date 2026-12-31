@@ -16,8 +16,7 @@ const MAX_REQUEST_BYTES: usize = 2_000_000;
 const MAX_NAME_CHARACTERS: usize = 120;
 const MAX_DESCRIPTION_CHARACTERS: usize = 2_000;
 const MAX_CONTRACT_CHARACTERS: usize = 200_000;
-const CONTRACT_SCHEMA_VERSION: i16 = 1;
-
+const CONTRACT_SCHEMA_VERSION: i16 = 2;
 #[derive(Clone)]
 struct AppState {
     pool: PgPool,
@@ -79,6 +78,7 @@ struct IndicatorSummary {
     description: String,
     sha256: String,
     contract_schema_version: i16,
+    output_schema: Option<serde_json::Value>,
     created_at: String,
 }
 
@@ -91,6 +91,7 @@ struct IndicatorRecord {
     description: String,
     sha256: String,
     contract_schema_version: i16,
+    output_schema: Option<serde_json::Value>,
     contract_ts: String,
     created_at: String,
 }
@@ -100,7 +101,7 @@ async fn list_indicators(
 ) -> Result<Json<Vec<IndicatorSummary>>, ApiError> {
     let indicators = sqlx::query_as::<_, IndicatorSummary>(
         "SELECT id, code_id, name, description, source_sha256 AS sha256, \
-         contract_schema_version, created_at::text AS created_at \
+         contract_schema_version, output_schema, created_at::text AS created_at \
          FROM indicator_lab.catalog ORDER BY created_at DESC, id",
     )
     .fetch_all(&state.pool)
@@ -129,14 +130,15 @@ async fn publish_indicator(
     let description = validate_description(request.description)?;
     validate_contract_source(&request.contract_ts)?;
 
-    validate_with_compiler(&state, &request.contract_ts).await?;
+    let (contract_schema_version, output_schema) =
+        validate_with_compiler(&state, &request.contract_ts).await?;
     let sha256 = hash_source(&request.contract_ts);
     let indicator = sqlx::query_as::<_, IndicatorSummary>(
         "INSERT INTO indicator_lab.catalog \
-         (id, code_id, name, description, contract_ts, source_sha256, contract_schema_version) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         (id, code_id, name, description, contract_ts, source_sha256, contract_schema_version, output_schema) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
          RETURNING id, code_id, name, description, source_sha256 AS sha256, \
-         contract_schema_version, created_at::text AS created_at",
+         contract_schema_version, output_schema, created_at::text AS created_at",
     )
     .bind(Uuid::new_v4())
     .bind(code_id)
@@ -144,7 +146,8 @@ async fn publish_indicator(
     .bind(description)
     .bind(request.contract_ts)
     .bind(sha256)
-    .bind(CONTRACT_SCHEMA_VERSION)
+    .bind(contract_schema_version)
+    .bind(output_schema)
     .fetch_one(&state.pool)
     .await
     .map_err(database_error)?;
@@ -159,7 +162,7 @@ async fn get_indicator(
     let id = parse_id(&raw_id)?;
     let indicator = sqlx::query_as::<_, IndicatorRecord>(
         "SELECT id, code_id, name, description, source_sha256 AS sha256, \
-         contract_schema_version, contract_ts, created_at::text AS created_at \
+         contract_schema_version, output_schema, contract_ts, created_at::text AS created_at \
          FROM indicator_lab.catalog WHERE id = $1",
     )
     .bind(id)
@@ -177,7 +180,7 @@ async fn get_indicator_by_code_id(
     validate_lookup_code_id(&raw_code_id)?;
     let indicator = sqlx::query_as::<_, IndicatorRecord>(
         "SELECT id, code_id, name, description, source_sha256 AS sha256, \
-         contract_schema_version, contract_ts, created_at::text AS created_at \
+         contract_schema_version, output_schema, contract_ts, created_at::text AS created_at \
          FROM indicator_lab.catalog WHERE lower(code_id) = lower($1)",
     )
     .bind(raw_code_id)
@@ -188,7 +191,10 @@ async fn get_indicator_by_code_id(
     Ok(Json(indicator))
 }
 
-async fn validate_with_compiler(state: &AppState, source: &str) -> Result<(), ApiError> {
+async fn validate_with_compiler(
+    state: &AppState,
+    source: &str,
+) -> Result<(i16, Option<serde_json::Value>), ApiError> {
     let response = state
         .compiler_client
         .post(&state.compiler_url)
@@ -213,7 +219,57 @@ async fn validate_with_compiler(state: &AppState, source: &str) -> Result<(), Ap
         ApiError::compiler_unavailable()
     })?;
     if result.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
-        return Ok(());
+        let compiled = result
+            .get("result")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(ApiError::compiler_unavailable)?;
+        let schema_version = compiled
+            .get("schemaVersion")
+            .and_then(serde_json::Value::as_i64)
+            .and_then(|version| i16::try_from(version).ok())
+            .filter(|version| *version == 1 || *version == CONTRACT_SCHEMA_VERSION)
+            .ok_or_else(ApiError::compiler_unavailable)?;
+        let expected_keys: &[&str] = if schema_version == 1 {
+            &["schemaVersion", "outputs", "visual"]
+        } else {
+            &["schemaVersion", "outputSchema", "outputs", "visual"]
+        };
+        if compiled.len() != expected_keys.len()
+            || expected_keys.iter().any(|key| !compiled.contains_key(*key))
+            || compiled
+                .get("outputs")
+                .and_then(serde_json::Value::as_object)
+                .is_none()
+            || !compiled.contains_key("visual")
+        {
+            return Err(ApiError::compiler_unavailable());
+        }
+        let output_schema = if schema_version == CONTRACT_SCHEMA_VERSION {
+            let schema = compiled
+                .get("outputSchema")
+                .ok_or_else(ApiError::compiler_unavailable)?;
+            if !is_valid_output_schema(schema) {
+                return Err(ApiError::compiler_unavailable());
+            }
+            let Some(schema_keys) = schema.as_object() else {
+                return Err(ApiError::compiler_unavailable());
+            };
+            let Some(output_keys) = compiled
+                .get("outputs")
+                .and_then(serde_json::Value::as_object)
+            else {
+                return Err(ApiError::compiler_unavailable());
+            };
+            if schema_keys.len() != output_keys.len()
+                || schema_keys.keys().any(|key| !output_keys.contains_key(key))
+            {
+                return Err(ApiError::compiler_unavailable());
+            }
+            Some(schema.clone())
+        } else {
+            None
+        };
+        return Ok((schema_version, output_schema));
     }
 
     let errors = result
@@ -229,6 +285,30 @@ async fn validate_with_compiler(state: &AppState, source: &str) -> Result<(), Ap
         .filter(|errors| !errors.is_empty())
         .unwrap_or_else(|| "The contract did not pass compiler validation.".to_owned());
     Err(ApiError::invalid_contract(errors))
+}
+
+fn is_valid_output_schema(value: &serde_json::Value) -> bool {
+    let Some(schema) = value.as_object() else {
+        return false;
+    };
+    schema.iter().all(|(name, descriptor)| {
+        let Some(descriptor) = descriptor.as_object() else {
+            return false;
+        };
+        name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            && descriptor.len() == 3
+            && descriptor.get("kind").and_then(serde_json::Value::as_str) == Some("series")
+            && descriptor
+                .get("valueType")
+                .and_then(serde_json::Value::as_str)
+                == Some("number")
+            && descriptor
+                .get("nullable")
+                .is_some_and(serde_json::Value::is_boolean)
+    })
 }
 
 fn validate_name(name: String) -> Result<String, ApiError> {
@@ -522,6 +602,33 @@ mod tests {
         assert!(validate_contract_source("export function run() {}").is_ok());
         assert!(validate_contract_source("  ").is_err());
         assert!(validate_contract_source(&"x".repeat(MAX_CONTRACT_CHARACTERS + 1)).is_err());
+    }
+
+    #[test]
+    fn compiler_output_schema_must_use_the_v2_descriptor_shape() {
+        assert!(is_valid_output_schema(&serde_json::json!({
+            "rsi": {
+                "kind": "series",
+                "valueType": "number",
+                "nullable": true
+            }
+        })));
+        assert!(is_valid_output_schema(&serde_json::json!({})));
+        assert!(!is_valid_output_schema(&serde_json::json!({
+            "bad-key": {
+                "kind": "series",
+                "valueType": "number",
+                "nullable": true
+            }
+        })));
+        assert!(!is_valid_output_schema(&serde_json::json!({
+            "rsi": {
+                "kind": "series",
+                "valueType": "number",
+                "nullable": true,
+                "optional": true
+            }
+        })));
     }
 
     #[test]

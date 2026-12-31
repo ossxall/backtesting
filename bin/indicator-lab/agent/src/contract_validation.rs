@@ -120,13 +120,40 @@ fn is_indicator_contract_result(value: &Value) -> bool {
     let Some(result) = value.as_object() else {
         return false;
     };
-    if result.len() != 3 || result.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
+    let Some(schema_version) = result.get("schemaVersion").and_then(Value::as_u64) else {
         return false;
-    }
+    };
+    let output_schema = match schema_version {
+        1 if result.len() == 3 && !result.contains_key("outputSchema") => None,
+        2 if result.len() == 4 => {
+            let Some(schema) = result.get("outputSchema").and_then(Value::as_object) else {
+                return false;
+            };
+            if !schema.iter().all(|(name, descriptor)| {
+                let Some(descriptor) = descriptor.as_object() else {
+                    return false;
+                };
+                is_output_key(name)
+                    && descriptor.len() == 3
+                    && descriptor.get("kind").and_then(Value::as_str) == Some("series")
+                    && descriptor.get("valueType").and_then(Value::as_str) == Some("number")
+                    && descriptor.get("nullable").is_some_and(Value::is_boolean)
+            }) {
+                return false;
+            }
+            Some(schema)
+        }
+        _ => return false,
+    };
 
     let Some(outputs) = result.get("outputs").and_then(Value::as_object) else {
         return false;
     };
+    if let Some(schema) = output_schema {
+        if schema.len() != outputs.len() || schema.keys().any(|key| !outputs.contains_key(key)) {
+            return false;
+        }
+    }
     let mut output_length = None;
     for (name, output) in outputs {
         if !is_output_key(name) {
@@ -146,6 +173,17 @@ fn is_indicator_contract_result(value: &Value) -> bool {
             .all(|value| value.is_null() || value.as_f64().is_some_and(|number| number.is_finite()))
         {
             return false;
+        }
+        if let Some(schema) = output_schema {
+            let nullable = schema
+                .get(name)
+                .and_then(Value::as_object)
+                .and_then(|descriptor| descriptor.get("nullable"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !nullable && values.iter().any(Value::is_null) {
+                return false;
+            }
         }
         if output_length.is_some_and(|length| length != values.len()) {
             return false;
@@ -245,6 +283,36 @@ mod tests {
                 "schemaVersion": 1,
                 "charts": [{"id": "chart", "series": []}]
             }
+        })));
+        assert!(is_indicator_contract_result(&serde_json::json!({
+            "schemaVersion": 2,
+            "outputSchema": {
+                "rsi": {"kind": "series", "valueType": "number", "nullable": true},
+                "signal": {"kind": "series", "valueType": "number", "nullable": false}
+            },
+            "outputs": {
+                "rsi": {"kind": "series", "values": [null, 50.0]},
+                "signal": {"kind": "series", "values": [10.0, 20.0]}
+            },
+            "visual": null
+        })));
+        assert!(!is_indicator_contract_result(&serde_json::json!({
+            "schemaVersion": 2,
+            "outputSchema": {
+                "signal": {"kind": "series", "valueType": "number", "nullable": false}
+            },
+            "outputs": {
+                "signal": {"kind": "series", "values": [null, 20.0]}
+            },
+            "visual": null
+        })));
+        assert!(!is_indicator_contract_result(&serde_json::json!({
+            "schemaVersion": 2,
+            "outputSchema": {
+                "rsi": {"kind": "series", "valueType": "number", "nullable": true}
+            },
+            "outputs": {},
+            "visual": null
         })));
         assert!(is_indicator_contract_result(&serde_json::json!({
             "schemaVersion": 1,

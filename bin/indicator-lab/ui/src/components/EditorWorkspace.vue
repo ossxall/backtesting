@@ -20,11 +20,24 @@ type IndicatorSeriesOutput = {
   values: readonly (number | null)[]
 }
 
-type IndicatorContractResult = {
-  schemaVersion: 1
-  outputs: Readonly<Record<string, IndicatorSeriesOutput>>
-  visual: ChartDocument | null
-}
+type IndicatorOutputSchema = Readonly<Record<string, {
+  kind: 'series'
+  valueType: 'number'
+  nullable: boolean
+}>>
+
+type IndicatorContractResult =
+  | {
+      schemaVersion: 1
+      outputs: Readonly<Record<string, IndicatorSeriesOutput>>
+      visual: ChartDocument | null
+    }
+  | {
+      schemaVersion: 2
+      outputSchema: IndicatorOutputSchema
+      outputs: Readonly<Record<string, IndicatorSeriesOutput>>
+      visual: ChartDocument | null
+    }
 
 type CompileResponse =
   | { ok: true; result: IndicatorContractResult }

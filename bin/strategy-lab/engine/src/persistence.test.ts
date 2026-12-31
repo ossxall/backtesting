@@ -42,7 +42,14 @@ describe("SQLite persistence and replay", () => {
         version: "1.0.0",
         timeframe: "30m",
         parameters: { period: 14 },
-        schemaVersion: 1,
+        schemaVersion: 2,
+        outputSchema: {
+          rsi: {
+            kind: "series",
+            valueType: "number",
+            nullable: false,
+          },
+        },
         outputs: { rsi: { kind: "series", values: [55] } },
         visual: { schemaVersion: 1, charts: [] },
       }],
@@ -75,6 +82,19 @@ describe("SQLite persistence and replay", () => {
         granularity: "1m",
         range: { startTime: 0, endTime: 30 * 60_000, candleCount: 2 },
         strategy: { id: "strategy-uuid", version: "2" },
+        indicators: [{
+          id: "rsi",
+          timeframe: "30m",
+          version: "1.0.0",
+          schemaVersion: 2,
+          outputSchema: {
+            rsi: {
+              kind: "series",
+              valueType: "number",
+              nullable: false,
+            },
+          },
+        }],
       });
       const first = replay.next();
       expect(first?.index).toBe(0);

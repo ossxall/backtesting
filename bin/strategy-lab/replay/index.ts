@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { openDatabase, openReadDatabase } from "../engine/src/persistence.ts";
+import type { IndicatorOutputSchema } from "../engine/src/outputSchema.ts";
 import {
   BASE_TIMEFRAME,
   TIMEFRAMES,
@@ -21,6 +22,13 @@ export interface ReplayMetadata {
     candleCount: number;
   };
   strategy: { id: string; version: string } | null;
+  indicators: Array<{
+    id: string;
+    timeframe: Timeframe;
+    version: string;
+    schemaVersion: number;
+    outputSchema?: IndicatorOutputSchema;
+  }>;
   config: Record<string, unknown>;
   engineVersion: string;
   persistenceSchemaVersion: number;
@@ -52,6 +60,14 @@ export interface Replay {
 interface OutputRow {
   indicator_id: string;
   outputs_json: string;
+}
+
+interface IndicatorMetadataRow {
+  id: string;
+  timeframe: Timeframe;
+  version: string;
+  schemaVersion: number;
+  outputSchemaJson: string | null;
 }
 
 interface CountRow {
@@ -111,6 +127,25 @@ export function openReplay(databasePath: string, backtestId: string): Replay {
       .get(backtestId, BASE_TIMEFRAME) as CountRow | null;
     const candleCount = Number(countRow?.count ?? 0);
     const strategyConfig = isRecord(config.strategy) ? config.strategy : null;
+    const indicators = (db.query(`
+      SELECT
+        indicator_id AS id,
+        timeframe,
+        version,
+        schema_version AS schemaVersion,
+        output_schema_json AS outputSchemaJson
+      FROM indicators
+      WHERE backtest_id = ?
+      ORDER BY timeframe, indicator_id
+    `).all(backtestId) as IndicatorMetadataRow[]).map((indicator) => ({
+      id: indicator.id,
+      timeframe: indicator.timeframe,
+      version: indicator.version,
+      schemaVersion: Number(indicator.schemaVersion),
+      ...(indicator.outputSchemaJson
+        ? { outputSchema: JSON.parse(indicator.outputSchemaJson) as IndicatorOutputSchema }
+        : {}),
+    }));
     const metadata: ReplayMetadata = {
       backtestId,
       dataset: typeof config.dataset === "string" ? config.dataset : null,
@@ -129,6 +164,7 @@ export function openReplay(databasePath: string, backtestId: string): Replay {
           typeof strategyConfig.version === "string"
         ? { id: strategyConfig.id, version: strategyConfig.version }
         : null,
+      indicators,
       config,
       engineVersion: backtest.engineVersion,
       persistenceSchemaVersion: Number(backtest.schemaVersion),

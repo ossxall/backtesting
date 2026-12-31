@@ -7,6 +7,7 @@ import type {
   ContractContext,
   CompileResponse,
   IndicatorContractResult,
+  IndicatorOutputSchemaMap,
 } from "./types.js";
 
 const OHLCV_BAR_COUNT = 1_000;
@@ -88,6 +89,14 @@ export async function compileContract(
       );
     }
 
+    const runFunction = findRunFunction(sourceFile);
+    if (!runFunction) {
+      return failure("Contract must export a run(context) function.", options);
+    }
+
+    log(options, "Checking that any v2 output schema is a static JSON value.");
+    const staticOutputSchema = extractStaticOutputSchema(sourceFile, runFunction);
+
     log(options, "Transpiling TypeScript to JavaScript.");
     const runtimeSource = rewriteZodImports(source, imports);
     const transpiled = ts.transpileModule(runtimeSource, {
@@ -142,6 +151,7 @@ export async function compileContract(
     const validatedResult = validateIndicatorContractResult(
       result,
       ohlcvData.length,
+      staticOutputSchema,
     );
     const visualChartCount = validatedResult.visual?.charts.length ?? 0;
     const visualSeriesCount =
@@ -166,17 +176,40 @@ export async function compileContract(
 function validateIndicatorContractResult(
   value: unknown,
   barCount: number,
+  staticOutputSchema: unknown | undefined,
 ): IndicatorContractResult {
-  if (
-    !isRecord(value) ||
-    !hasExactKeys(value, ["schemaVersion", "outputs", "visual"]) ||
-    value.schemaVersion !== 1
-  ) {
+  if (!isRecord(value) || ![1, 2].includes(value.schemaVersion as number)) {
     throw new TypeError(
-      "Contract must return an IndicatorContractResult with schemaVersion 1, outputs, and visual.",
+      "Contract must return an IndicatorContractResult with schemaVersion 1 or 2, outputs, and visual.",
     );
   }
+  const schemaVersion = value.schemaVersion;
+  const expectedKeys = schemaVersion === 1
+    ? ["schemaVersion", "outputs", "visual"]
+    : ["schemaVersion", "outputSchema", "outputs", "visual"];
+  if (!hasExactKeys(value, expectedKeys)) {
+    throw new TypeError(
+      `Contract result schemaVersion ${schemaVersion} must contain exactly ${expectedKeys.join(", ")}.`,
+    );
+  }
+  if (schemaVersion === 2) {
+    if (staticOutputSchema === undefined) {
+      throw new TypeError("schemaVersion 2 requires a statically declared outputSchema.");
+    }
+    validateOutputSchema(staticOutputSchema);
+    if (!isDeepEqualJson(value.outputSchema, staticOutputSchema)) {
+      throw new TypeError(
+        "The returned outputSchema differs from the static schema declared in the contract source.",
+      );
+    }
+  }
   validateOutputs(value.outputs, barCount);
+  if (schemaVersion === 2) {
+    validateSchemaMatchesOutputs(
+      staticOutputSchema as Record<string, unknown>,
+      value.outputs,
+    );
+  }
 
   if (value.visual === undefined) {
     throw new TypeError("IndicatorContractResult.visual must be present.");
@@ -192,26 +225,369 @@ function validateIndicatorContractResult(
   const parsed: unknown = JSON.parse(serialized);
   if (
     !isRecord(parsed) ||
-    !hasExactKeys(parsed, ["schemaVersion", "outputs", "visual"]) ||
-    parsed.schemaVersion !== 1 ||
+    !hasExactKeys(parsed, expectedKeys) ||
+    parsed.schemaVersion !== schemaVersion ||
     !isRecord(parsed.outputs) ||
     parsed.visual === undefined
   ) {
     throw new TypeError("Contract result is not a valid JSON object.");
   }
   validateOutputs(parsed.outputs, barCount);
+  if (schemaVersion === 2) {
+    validateOutputSchema(parsed.outputSchema);
+    validateSchemaMatchesOutputs(
+      parsed.outputSchema as Record<string, unknown>,
+      parsed.outputs,
+    );
+  }
   const visual = parsed.visual;
   if (visual === null) {
-    return parsed as unknown as IndicatorContractResult;
+    if (schemaVersion === 1) {
+      return parsed as unknown as IndicatorContractResult;
+    }
+    return {
+      schemaVersion: 2,
+      outputSchema: staticOutputSchema as IndicatorOutputSchemaMap,
+      outputs: parsed.outputs as Extract<
+        IndicatorContractResult,
+        { schemaVersion: 2 }
+      >["outputs"],
+      visual: null,
+    };
   }
 
   const document = validateChartDocument(visual);
   validateChartTimelines(document);
-  return {
-    schemaVersion: 1,
-    outputs: parsed.outputs as IndicatorContractResult["outputs"],
-    visual: document,
+  return schemaVersion === 1
+    ? {
+      schemaVersion: 1,
+      outputs: parsed.outputs as IndicatorContractResult["outputs"],
+      visual: document,
+    }
+    : {
+      schemaVersion: 2,
+      outputSchema: staticOutputSchema as IndicatorOutputSchemaMap,
+      outputs: parsed.outputs as Extract<
+        IndicatorContractResult,
+        { schemaVersion: 2 }
+      >["outputs"],
+      visual: document,
+    };
+}
+
+function validateOutputSchema(schema: unknown): asserts schema is Record<string, unknown> {
+  if (!isRecord(schema)) {
+    throw new TypeError("IndicatorContractResult.outputSchema must be a plain object.");
+  }
+  if (Object.getPrototypeOf(schema) !== Object.prototype &&
+    Object.getPrototypeOf(schema) !== null) {
+    throw new TypeError("IndicatorContractResult.outputSchema must be a plain JSON object.");
+  }
+  for (const [name, descriptor] of Object.entries(schema)) {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) {
+      throw new TypeError(
+        `Output schema key '${name}' is invalid; use a stable identifier beginning with a letter.`,
+      );
+    }
+    if (
+      !isRecord(descriptor) ||
+      (Object.getPrototypeOf(descriptor) !== Object.prototype &&
+        Object.getPrototypeOf(descriptor) !== null) ||
+      !hasExactKeys(descriptor, ["kind", "valueType", "nullable"]) ||
+      descriptor.kind !== "series" ||
+      descriptor.valueType !== "number" ||
+      typeof descriptor.nullable !== "boolean"
+    ) {
+      throw new TypeError(
+        `Output schema '${name}' must contain exactly kind: "series", valueType: "number", and a boolean nullable.`,
+      );
+    }
+  }
+}
+
+function validateSchemaMatchesOutputs(
+  outputSchema: Record<string, unknown>,
+  outputs: unknown,
+): void {
+  if (!isRecord(outputs)) {
+    throw new TypeError("IndicatorContractResult.outputs must be an object.");
+  }
+  const schemaKeys = Object.keys(outputSchema).sort();
+  const outputKeys = Object.keys(outputs).sort();
+  if (
+    schemaKeys.length !== outputKeys.length ||
+    schemaKeys.some((key, index) => key !== outputKeys[index])
+  ) {
+    throw new TypeError(
+      "outputs and outputSchema must declare exactly the same output keys.",
+    );
+  }
+  for (const name of schemaKeys) {
+    const descriptor = outputSchema[name] as Record<string, unknown>;
+    const output = outputs[name] as Record<string, unknown>;
+    for (const [index, item] of (output.values as unknown[]).entries()) {
+      if (item === null && descriptor.nullable !== true) {
+        throw new TypeError(
+          `Output '${name}' is not nullable but contains null at index ${index}.`,
+        );
+      }
+    }
+  }
+}
+
+function extractStaticOutputSchema(
+  sourceFile: ts.SourceFile,
+  runFunction: ts.FunctionDeclaration,
+): unknown | undefined {
+  const returns: ts.ReturnStatement[] = [];
+  const visit = (node: ts.Node): void => {
+    if (node !== runFunction && ts.isFunctionLike(node)) return;
+    if (ts.isReturnStatement(node)) returns.push(node);
+    ts.forEachChild(node, visit);
   };
+  visit(runFunction);
+
+  const schemaProperties = returns.flatMap((statement) => {
+    if (!statement.expression || !ts.isObjectLiteralExpression(statement.expression)) {
+      return [];
+    }
+    const properties = statement.expression.properties.filter(
+      (property): property is ts.PropertyAssignment | ts.ShorthandPropertyAssignment =>
+        (ts.isPropertyAssignment(property) ||
+          ts.isShorthandPropertyAssignment(property)) &&
+        staticPropertyName(property.name) === "outputSchema",
+    );
+    return properties;
+  });
+  if (schemaProperties.length === 0) return undefined;
+  if (schemaProperties.length !== 1 || !schemaProperties[0]) {
+    throw new TypeError(
+      "schemaVersion 2 must return exactly one statically declared outputSchema property.",
+    );
+  }
+  const schemaProperty = schemaProperties[0];
+  const schemaExpression = ts.isPropertyAssignment(schemaProperty)
+    ? schemaProperty.initializer
+    : schemaProperty.objectAssignmentInitializer ?? schemaProperty.name;
+  const referencedConstants = new Set<string>();
+  const value = evaluateStaticJson(
+    schemaExpression,
+    sourceFile,
+    runFunction,
+    new Set(),
+    referencedConstants,
+  );
+  validateStaticConstantUses(
+    sourceFile,
+    runFunction,
+    schemaExpression,
+    referencedConstants,
+  );
+  validateOutputSchema(value);
+  return value;
+}
+
+function evaluateStaticJson(
+  node: ts.Expression,
+  sourceFile: ts.SourceFile,
+  runFunction: ts.FunctionDeclaration,
+  resolving: Set<string>,
+  referencedConstants: Set<string>,
+): unknown {
+  if (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isNonNullExpression(node)
+  ) {
+    return evaluateStaticJson(
+      node.expression,
+      sourceFile,
+      runFunction,
+      resolving,
+      referencedConstants,
+    );
+  }
+  if (ts.isStringLiteralLike(node)) return node.text;
+  if (ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+  if (ts.isNumericLiteral(node)) {
+    const value = Number(node.text);
+    if (!Number.isFinite(value)) throw new TypeError("Static outputSchema numbers must be finite.");
+    return value;
+  }
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (node.kind === ts.SyntaxKind.NullKeyword) return null;
+  if (ts.isPrefixUnaryExpression(node) &&
+    [ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken].includes(node.operator) &&
+    ts.isNumericLiteral(node.operand)) {
+    const value = Number(node.operand.text) * (node.operator === ts.SyntaxKind.MinusToken ? -1 : 1);
+    if (!Number.isFinite(value)) throw new TypeError("Static outputSchema numbers must be finite.");
+    return value;
+  }
+  if (ts.isIdentifier(node)) {
+    referencedConstants.add(node.text);
+    if (resolving.has(node.text)) {
+      throw new TypeError("Static outputSchema constants must not contain circular references.");
+    }
+    const declaration = findStaticConstant(node.text, sourceFile, runFunction);
+    if (!declaration?.initializer) {
+      throw new TypeError(
+        `outputSchema references '${node.text}', which is not a static const JSON value.`,
+      );
+    }
+    resolving.add(node.text);
+    const value = evaluateStaticJson(
+      declaration.initializer,
+      sourceFile,
+      runFunction,
+      resolving,
+      referencedConstants,
+    );
+    resolving.delete(node.text);
+    return value;
+  }
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.map((element) => {
+      if (ts.isSpreadElement(element)) {
+        throw new TypeError("Static outputSchema arrays cannot contain spreads.");
+      }
+      return evaluateStaticJson(
+        element,
+        sourceFile,
+        runFunction,
+        resolving,
+        referencedConstants,
+      );
+    });
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    const entries: Array<[string, unknown]> = [];
+    const seen = new Set<string>();
+    for (const property of node.properties) {
+      if (!ts.isPropertyAssignment(property)) {
+        throw new TypeError(
+          "Static outputSchema objects can contain only literal property assignments.",
+        );
+      }
+      const name = staticPropertyName(property.name);
+      if (name === undefined || seen.has(name)) {
+        throw new TypeError(
+          "Static outputSchema properties must have unique, static names.",
+        );
+      }
+      seen.add(name);
+      entries.push([
+        name,
+        evaluateStaticJson(
+          property.initializer,
+          sourceFile,
+          runFunction,
+          resolving,
+          referencedConstants,
+        ),
+      ]);
+    }
+    return Object.fromEntries(entries);
+  }
+  throw new TypeError(
+    "outputSchema must be a static JSON value; expressions depending on runtime data are not allowed.",
+  );
+}
+
+function validateStaticConstantUses(
+  sourceFile: ts.SourceFile,
+  runFunction: ts.FunctionDeclaration,
+  outputSchemaExpression: ts.Expression,
+  names: ReadonlySet<string>,
+): void {
+  if (names.size === 0) return;
+  const allowedExpressions = [outputSchemaExpression];
+  for (const name of names) {
+    const declaration = findStaticConstant(name, sourceFile, runFunction);
+    if (!declaration?.initializer) {
+      throw new TypeError(`Static outputSchema constant '${name}' is not initialized.`);
+    }
+    allowedExpressions.push(declaration.initializer);
+  }
+  const isAllowedReference = (node: ts.Identifier): boolean =>
+    allowedExpressions.some((expression) =>
+      expression === node || expression.getStart() <= node.getStart() &&
+        expression.getEnd() >= node.getEnd()
+    );
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isIdentifier(node) &&
+      names.has(node.text) &&
+      !(ts.isVariableDeclaration(node.parent) && node.parent.name === node) &&
+      !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&
+      !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
+      !isAllowedReference(node)
+    ) {
+      throw new TypeError(
+        `Static outputSchema constant '${node.text}' cannot be mutated or used outside its static JSON declaration.`,
+      );
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+}
+
+function findStaticConstant(
+  name: string,
+  sourceFile: ts.SourceFile,
+  runFunction: ts.FunctionDeclaration,
+): ts.VariableDeclaration | undefined {
+  const declarations = (
+    statements: readonly ts.Statement[],
+  ): ts.VariableDeclaration[] => statements.flatMap((statement) => {
+    if (!ts.isVariableStatement(statement) ||
+      !(statement.declarationList.flags & ts.NodeFlags.Const)) return [];
+    return statement.declarationList.declarations.filter(
+      (declaration): declaration is ts.VariableDeclaration =>
+        ts.isIdentifier(declaration.name) && declaration.name.text === name,
+    );
+  });
+  const local = declarations(runFunction.body?.statements ?? []);
+  const matches = local.length > 0 ? local : declarations(sourceFile.statements);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function findRunFunction(
+  sourceFile: ts.SourceFile,
+): ts.FunctionDeclaration | undefined {
+  return sourceFile.statements.find(
+    (statement): statement is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(statement) &&
+      statement.name?.text === "run" &&
+      statement.modifiers?.some(
+        (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+      ) === true,
+  );
+}
+
+function staticPropertyName(name: ts.PropertyName): string | undefined {
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)) {
+    return name.text;
+  }
+  return undefined;
+}
+
+function isDeepEqualJson(left: unknown, right: unknown): boolean {
+  return stableJson(left) === stableJson(right);
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableJson).join(",")}]`;
+  }
+  if (isRecord(value)) {
+    return `{${Object.keys(value).sort().map((key) =>
+      `${JSON.stringify(key)}:${stableJson(value[key])}`
+    ).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "undefined";
 }
 
 function validateOutputs(
@@ -400,14 +776,7 @@ function validateChartTimelines(document: ChartDocument): void {
 }
 
 function typeCheckContract(source: string, sourceFile: ts.SourceFile): string[] {
-  const runFunction = sourceFile.statements.find(
-    (statement): statement is ts.FunctionDeclaration =>
-      ts.isFunctionDeclaration(statement) &&
-      statement.name?.text === "run" &&
-      statement.modifiers?.some(
-        (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
-      ) === true,
-  );
+  const runFunction = findRunFunction(sourceFile);
   if (!runFunction || runFunction.parameters.length !== 1) {
     return [
       "Contract must export a run(context) function with exactly one context parameter.",
@@ -433,6 +802,11 @@ type __ContractContext = import("./types.js").ContractContext;
 type __IndicatorContractResult = import("./types.js").IndicatorContractResult;
 type __ContractRunResult = Omit<__IndicatorContractResult, "schemaVersion" | "outputs"> & {
   schemaVersion: number;
+  outputSchema?: Readonly<Record<string, {
+    kind: string;
+    valueType: string;
+    nullable: boolean;
+  }>>;
   outputs: Readonly<Record<string, {
     kind: string;
     values: readonly (number | null)[];

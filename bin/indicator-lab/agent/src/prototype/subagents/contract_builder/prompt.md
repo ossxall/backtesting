@@ -23,9 +23,13 @@ The compiler contract is:
   `export function run({ ChartGenerator, ohlcvData }) { ... }` so the compiler can provide
   strict context types.
 - The context provides `ChartGenerator` and read-only OHLCV `ohlcvData`.
-- Return an `IndicatorContractResult` with `schemaVersion: 1`, a named `outputs` map, and a
-  `visual` field that is a complete `ChartDocument` (normally `generator.build()`) or `null`
-  when the specification has no visual document.
+- Return an `IndicatorContractResult` with `schemaVersion: 2`, a static JSON `outputSchema`,
+  a named `outputs` map with exactly the same keys, and a `visual` field that is a complete
+  `ChartDocument` (normally `generator.build()`) or `null` when the specification has no
+  visual document.
+- Declare every output with `kind: "series"`, `valueType: "number"`, and an explicit
+  `nullable` boolean in `outputSchema`. Set `nullable` to true whenever any value in that
+  series can be `null`; do not infer it from a sample execution.
 - Return every declared numeric calculation series in `outputs` under a stable key matching
   `^[A-Za-z][A-Za-z0-9_]*$`. Each series must have exactly one value per input bar; use finite
   numbers or `null` for warm-up periods and calculation gaps. Do not infer outputs from chart

@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS indicators (
   timeframe TEXT NOT NULL CHECK (timeframe IN ('1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w')),
   parameters_json TEXT NOT NULL,
   schema_version INTEGER NOT NULL,
+  output_schema_json TEXT,
   visual_json TEXT NOT NULL,
   contract_hash TEXT,
   PRIMARY KEY (backtest_id, timeframe, indicator_id)
@@ -91,6 +92,9 @@ function ensureReproducibilityColumns(db: Database): void {
   const indicatorColumns = db.query("PRAGMA table_info(indicators)").all() as Array<{ name: string }>;
   if (!indicatorColumns.some((column) => column.name === "contract_hash")) {
     db.exec("ALTER TABLE indicators ADD COLUMN contract_hash TEXT");
+  }
+  if (!indicatorColumns.some((column) => column.name === "output_schema_json")) {
+    db.exec("ALTER TABLE indicators ADD COLUMN output_schema_json TEXT");
   }
 }
 
@@ -276,8 +280,8 @@ export function persistBacktest(path: string, result: BacktestResult): void {
 
       const insertIndicator = db.query(`
         INSERT OR IGNORE INTO indicators
-          (backtest_id, indicator_id, version, timeframe, parameters_json, schema_version, visual_json, contract_hash)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          (backtest_id, indicator_id, version, timeframe, parameters_json, schema_version, output_schema_json, visual_json, contract_hash)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertOutput = db.query(`
         INSERT OR IGNORE INTO indicator_outputs
@@ -286,7 +290,9 @@ export function persistBacktest(path: string, result: BacktestResult): void {
       `);
       for (const indicator of result.indicators) {
         insertIndicator.run(result.id, indicator.id, indicator.version, indicator.timeframe,
-          json(indicator.parameters), indicator.schemaVersion, json(indicator.visual), indicator.contractHash ?? null);
+          json(indicator.parameters), indicator.schemaVersion,
+          indicator.outputSchema === undefined ? null : json(indicator.outputSchema),
+          json(indicator.visual), indicator.contractHash ?? null);
         const bars = result.candles[indicator.timeframe] ?? [];
         for (let index = 0; index < bars.length; index += 1) {
           insertOutput.run(result.id, indicator.id, indicator.timeframe, index,

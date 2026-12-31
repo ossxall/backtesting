@@ -257,12 +257,15 @@ computer's session files.
 
 The input must be a standalone contract accepted by this repository's compiler:
 it must export `run(context)`, use the provided `ChartGenerator` and read-only
-`ohlcvData`, and return an `IndicatorContractResult` with `schemaVersion: 1`,
-named per-bar series in `outputs`, and a `visual` field containing a
-`ChartDocument` or `null`. Output keys are stable identifiers matching
-`^[A-Za-z][A-Za-z0-9_]*$`, and every series must align with `ohlcvData` and
-contain only finite numbers or `null`. Visual primitive IDs are not output keys,
-and an output does not need to be plotted.
+`ohlcvData`, and return an `IndicatorContractResult`. New contracts use
+`schemaVersion: 2`, a static top-level `outputSchema`, named per-bar series in
+`outputs` with exactly the same keys, and a `visual` field containing a
+`ChartDocument` or `null`. Each schema descriptor declares `kind: "series"`,
+`valueType: "number"`, and an explicit `nullable` boolean. Output keys are stable
+identifiers matching `^[A-Za-z][A-Za-z0-9_]*$`, and every series must align with
+`ohlcvData` and contain only finite numbers or `null`. Existing v1 contracts
+remain supported; do not migrate them unless explicitly asked. Visual primitive
+IDs are not output keys, and an output does not need to be plotted.
 A bare `ChartDocument` is rejected; there is no legacy return path. Avoid local
 files or unavailable runtime dependencies. The compiler currently permits
 `zod` as the only import. Missing dependencies or unsupported contract shapes

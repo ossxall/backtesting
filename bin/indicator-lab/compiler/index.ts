@@ -138,7 +138,24 @@ export function run({ ohlcvData, ChartGenerator }) {
   });
 
   return {
-    schemaVersion: 1 as const,
+    schemaVersion: 2 as const,
+    outputSchema: {
+      macd: {
+        kind: "series" as const,
+        valueType: "number" as const,
+        nullable: true,
+      },
+      signal: {
+        kind: "series" as const,
+        valueType: "number" as const,
+        nullable: true,
+      },
+      histogram: {
+        kind: "series" as const,
+        valueType: "number" as const,
+        nullable: true,
+      },
+    },
     outputs: {
       macd: { kind: "series" as const, values: macdSeries.macd },
       signal: { kind: "series" as const, values: macdSeries.signal },

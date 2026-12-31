@@ -5,8 +5,17 @@ export interface PublishedIndicator {
   description: string
   sha256: string
   contractSchemaVersion: number
+  outputSchema: IndicatorOutputSchema | null
   createdAt: string
 }
+
+export type IndicatorOutputSchema = Readonly<
+  Record<string, {
+    kind: 'series'
+    valueType: 'number'
+    nullable: boolean
+  }>
+>
 
 export class IndicatorsServiceError extends Error {
   constructor(
@@ -70,7 +79,9 @@ export async function publishIndicator(input: {
     typeof payload.name !== 'string' ||
     typeof payload.description !== 'string' ||
     typeof payload.sha256 !== 'string' ||
-    !Number.isInteger(payload.contractSchemaVersion) ||
+    ![1, 2].includes(payload.contractSchemaVersion as number) ||
+    (payload.contractSchemaVersion === 1 && payload.outputSchema !== null) ||
+    (payload.contractSchemaVersion === 2 && !isOutputSchema(payload.outputSchema)) ||
     typeof payload.createdAt !== 'string'
   ) {
     throw new IndicatorsServiceError(
@@ -86,8 +97,21 @@ export async function publishIndicator(input: {
     description: payload.description,
     sha256: payload.sha256,
     contractSchemaVersion: payload.contractSchemaVersion as number,
+    outputSchema: payload.outputSchema as IndicatorOutputSchema | null,
     createdAt: payload.createdAt,
   }
+}
+
+function isOutputSchema(value: unknown): value is IndicatorOutputSchema {
+  if (!isRecord(value)) return false
+  return Object.entries(value).every(([name, descriptor]) =>
+    /^[A-Za-z][A-Za-z0-9_]*$/.test(name) &&
+    isRecord(descriptor) &&
+    Object.keys(descriptor).length === 3 &&
+    descriptor.kind === 'series' &&
+    descriptor.valueType === 'number' &&
+    typeof descriptor.nullable === 'boolean',
+  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

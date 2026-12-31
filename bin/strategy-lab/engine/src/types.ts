@@ -1,3 +1,5 @@
+import type { IndicatorOutputSchema } from "./outputSchema.ts";
+
 export const TIMEFRAMES = [
   "1m",
   "3m",
@@ -52,6 +54,8 @@ export interface IndicatorMetadata {
   version: string;
   /** Catalog-stable key for published indicators; id remains the technical UUID. */
   codeId?: string;
+  contractSchemaVersion?: number;
+  outputSchema?: IndicatorOutputSchema;
   parameters?: unknown;
   outputNullability?: Readonly<Record<string, boolean>>;
   visualAllowsNull?: boolean;
@@ -59,6 +63,7 @@ export interface IndicatorMetadata {
 
 export interface IndicatorResult {
   schemaVersion: number;
+  outputSchema?: unknown;
   outputs: Record<string, unknown>;
   visual: unknown;
 }
@@ -142,6 +147,7 @@ export interface IndicatorOutput {
   timeframe: Timeframe;
   parameters: unknown;
   schemaVersion: number;
+  outputSchema?: IndicatorOutputSchema;
   outputs: Record<string, unknown>;
   visual: unknown;
 }

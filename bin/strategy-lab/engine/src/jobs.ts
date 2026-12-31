@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 import type { BacktestResult } from "./types.ts";
+import type { IndicatorOutputSchema } from "./outputSchema.ts";
 
 export const MAX_JOB_INPUT_BYTES = 2_000_000;
 export const MAX_JOB_RESULT_BYTES = 1_000_000_000;
@@ -25,6 +26,7 @@ export type JobInput = {
     contractTs: string;
     sha256: string;
     contractSchemaVersion: number;
+    outputSchema?: IndicatorOutputSchema;
   }>;
 };
 
@@ -36,7 +38,13 @@ export type JobSummary = {
   result?: {
     id: string;
     candles: Record<string, number>;
-    indicators: Array<{ id: string; timeframe: string; version: string }>;
+    indicators: Array<{
+      id: string;
+      timeframe: string;
+      version: string;
+      schemaVersion: number;
+      outputSchema?: IndicatorOutputSchema;
+    }>;
     decisions: number;
   };
   error?: string;
@@ -283,7 +291,19 @@ export function summarizeResult(result: BacktestResult): NonNullable<JobSummary[
     candles: Object.fromEntries(
       Object.entries(result.candles).map(([timeframe, candles]) => [timeframe, candles?.length ?? 0]),
     ),
-    indicators: result.indicators.map(({ id, timeframe, version }) => ({ id, timeframe, version })),
+    indicators: result.indicators.map(({
+      id,
+      timeframe,
+      version,
+      schemaVersion,
+      outputSchema,
+    }) => ({
+      id,
+      timeframe,
+      version,
+      schemaVersion,
+      ...(outputSchema ? { outputSchema } : {}),
+    })),
     decisions: result.decisions.length,
   };
 }

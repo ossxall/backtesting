@@ -37,6 +37,11 @@ import { hashFile } from "./src/dataset.ts";
 import { readParquetCandles } from "./src/dataset.ts";
 import { resampleCandles } from "./src/resample.ts";
 import {
+  isOutputSchema,
+  outputSchemasEqual,
+  validateSchemaOutputs,
+} from "./src/outputSchema.ts";
+import {
   claimJob,
   countActiveJobs,
   createJob,
@@ -483,10 +488,18 @@ export function createApiServer(options: ApiServerOptions = {}) {
                 candles.length,
               ]),
             ),
-            indicators: result.indicators.map(({ id, timeframe, version }) => ({
+            indicators: result.indicators.map(({
               id,
               timeframe,
               version,
+              schemaVersion,
+              outputSchema,
+            }) => ({
+              id,
+              timeframe,
+              version,
+              schemaVersion,
+              ...(outputSchema ? { outputSchema } : {}),
             })),
             decisions: result.decisions.length,
           }, {
@@ -921,7 +934,7 @@ function validateWorkerResult(
       typeof indicator.version !== "string" ||
       indicator.version.length === 0 ||
       indicator.version.length > 128 ||
-      indicator.schemaVersion !== 1 ||
+      ![1, 2].includes(indicator.schemaVersion as number) ||
       !("parameters" in indicator) ||
       typeof indicator.codeId !== "string" ||
       typeof indicator.contractHash !== "string" ||
@@ -935,16 +948,41 @@ function validateWorkerResult(
       throw new TypeError("Worker artifact contains an unexpected indicator.");
     }
     const contract = input.contracts.find((entry) => entry.id === indicator.id);
+    const schemaMatchesPublishedContract = contract?.contractSchemaVersion === 2
+      ? isOutputSchema(contract.outputSchema) &&
+        isOutputSchema(indicator.outputSchema) &&
+        outputSchemasEqual(indicator.outputSchema, contract.outputSchema)
+      : contract?.contractSchemaVersion === 1 &&
+        !Object.hasOwn(indicator, "outputSchema");
+    const allowedIndicatorFields = contract?.contractSchemaVersion === 2
+      ? ["id", "codeId", "version", "contractHash", "timeframe", "parameters", "schemaVersion", "outputSchema", "outputs", "visual"]
+      : ["id", "codeId", "version", "contractHash", "timeframe", "parameters", "schemaVersion", "outputs", "visual"];
     if (
       !contract ||
+      Object.keys(indicator).some((field) => !allowedIndicatorFields.includes(field)) ||
+      indicator.schemaVersion !== contract.contractSchemaVersion ||
       indicator.codeId !== contract.codeId ||
-      indicator.contractHash !== contract.sha256
+      indicator.contractHash !== contract.sha256 ||
+      !schemaMatchesPublishedContract
     ) {
       throw new TypeError("Worker artifact contains an unexpected indicator identity or contract hash.");
     }
     seenIndicators.add(key);
-    for (const [name, output] of Object.entries(indicator.outputs)) {
-      validateAlignedOutput(output, candleLengths[indicator.timeframe as Timeframe] ?? 0, `indicators.${name}`);
+    const indicatorLength = candleLengths[indicator.timeframe as Timeframe] ?? 0;
+    if (contract.contractSchemaVersion === 2) {
+      if (!isOutputSchema(contract.outputSchema)) {
+        throw new TypeError("Published indicator has invalid output schema metadata.");
+      }
+      validateSchemaOutputs(
+        contract.outputSchema,
+        indicator.outputs,
+        indicatorLength,
+        `indicators.${contract.codeId}.outputs`,
+      );
+    } else {
+      for (const [name, output] of Object.entries(indicator.outputs)) {
+        validateAlignedOutput(output, indicatorLength, `indicators.${name}`);
+      }
     }
   }
   if (seenIndicators.size !== requested.size) {

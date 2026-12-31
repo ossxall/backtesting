@@ -5,6 +5,7 @@ import { gzipSync } from "node:zlib";
 import { sha256 } from "./src/canonical.ts";
 import { calculateBacktest } from "./src/backtest.ts";
 import { isSupportedCodeId } from "./src/dependencies.ts";
+import { isOutputSchema } from "./src/outputSchema.ts";
 import type { JobInput } from "./src/jobs.ts";
 import type {
   BacktestConfig,
@@ -134,7 +135,9 @@ async function loadIndicators(input: JobInput): Promise<Map<string, IndicatorMod
       !selectedIds.has(contract.id) ||
       typeof contract.codeId !== "string" ||
       !isSupportedCodeId(contract.codeId) ||
-      contract.contractSchemaVersion !== 1 ||
+      ![1, 2].includes(contract.contractSchemaVersion) ||
+      (contract.contractSchemaVersion === 1 && contract.outputSchema !== undefined) ||
+      (contract.contractSchemaVersion === 2 && !isOutputSchema(contract.outputSchema)) ||
       sha256(contract.contractTs) !== contract.sha256
     ) {
       throw new TypeError("Published indicator contract failed worker verification.");
@@ -153,6 +156,8 @@ async function loadIndicators(input: JobInput): Promise<Map<string, IndicatorMod
     const metadata: IndicatorMetadata = {
       id: contract.id,
       codeId: contract.codeId,
+      contractSchemaVersion: contract.contractSchemaVersion,
+      ...(contract.outputSchema ? { outputSchema: contract.outputSchema } : {}),
       version: typeof exported?.version === "string" &&
         exported.version.length > 0 &&
         exported.version.length <= 128
@@ -164,7 +169,8 @@ async function loadIndicators(input: JobInput): Promise<Map<string, IndicatorMod
     };
     const run: IndicatorModule["run"] = async (context) => {
       const result = await imported.run!(context);
-      if ((!exported?.outputNullability || typeof exported.outputNullability !== "object") &&
+      if (contract.contractSchemaVersion === 1 &&
+        (!exported?.outputNullability || typeof exported.outputNullability !== "object") &&
         result && typeof result === "object" && "outputs" in result &&
         result.outputs && typeof result.outputs === "object") {
         for (const [name, output] of Object.entries(result.outputs as Record<string, unknown>)) {

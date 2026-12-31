@@ -57,6 +57,124 @@ test("the compiler example is valid and returns the composite result", async () 
   assert.equal(result.result.visual?.charts[0]?.series[0]?.data.length, 1_000);
 });
 
+test("validates and returns a static v2 output schema", async () => {
+  const result = await compileContract(`
+    const outputSchema = {
+      rsi: { kind: "series", valueType: "number", nullable: true },
+    } as const;
+
+    export function run({ ohlcvData }) {
+      return {
+        schemaVersion: 2,
+        outputSchema,
+        outputs: {
+          rsi: { kind: "series", values: ohlcvData.map((_, index) => index ? 50 : null) },
+        },
+        visual: null,
+      };
+    }
+  `);
+
+  assert.equal(result.ok, true, result.ok ? undefined : result.errors.join("\n"));
+  if (!result.ok) return;
+  assert.equal(result.result.schemaVersion, 2);
+  if (result.result.schemaVersion !== 2) return;
+  assert.deepEqual(result.result.outputSchema, {
+    rsi: { kind: "series", valueType: "number", nullable: true },
+  });
+});
+
+test("rejects output schemas that depend on runtime data or can be mutated at runtime", async () => {
+  const dynamic = await compileContract(`
+    export function run({ ohlcvData }) {
+      return {
+        schemaVersion: 2,
+        outputSchema: { [ohlcvData.length]: { kind: "series", valueType: "number", nullable: true } },
+        outputs: {},
+        visual: null,
+      };
+    }
+  `);
+  assert.equal(dynamic.ok, false);
+  if (!dynamic.ok) assert.match(dynamic.errors.join("\\n"), /static JSON value|static names/);
+
+  const divergent = await compileContract(`
+    const schema = {
+      rsi: { kind: "series", valueType: "number", nullable: true },
+    } as const;
+    export function run({ ohlcvData }) {
+      (schema as any).rsi.nullable = false;
+      return {
+        schemaVersion: 2,
+        outputSchema: schema,
+        outputs: {
+          rsi: { kind: "series", values: ohlcvData.map(() => 1) },
+        },
+        visual: null,
+      };
+    }
+  `);
+  assert.equal(divergent.ok, false);
+  if (!divergent.ok) assert.match(divergent.errors.join("\\n"), /cannot be mutated/);
+});
+
+test("rejects v2 output declarations that do not exactly match their schema", async () => {
+  const missing = await compileContract(`
+    export function run({ ohlcvData }) {
+      return {
+        schemaVersion: 2,
+        outputSchema: { rsi: { kind: "series", valueType: "number", nullable: true } },
+        outputs: {},
+        visual: null,
+      };
+    }
+  `);
+  assert.equal(missing.ok, false);
+  if (!missing.ok) assert.match(missing.errors.join("\\n"), /exactly the same output keys/);
+
+  const extra = await compileContract(`
+    export function run({ ohlcvData }) {
+      return {
+        schemaVersion: 2,
+        outputSchema: { rsi: { kind: "series", valueType: "number", nullable: true } },
+        outputs: {
+          rsi: { kind: "series", values: ohlcvData.map(() => 50) },
+          extra: { kind: "series", values: ohlcvData.map(() => 1) },
+        },
+        visual: null,
+      };
+    }
+  `);
+  assert.equal(extra.ok, false);
+  if (!extra.ok) assert.match(extra.errors.join("\\n"), /exactly the same output keys/);
+
+  const nullNotAllowed = await compileContract(`
+    export function run({ ohlcvData }) {
+      return {
+        schemaVersion: 2,
+        outputSchema: { rsi: { kind: "series", valueType: "number", nullable: false } },
+        outputs: { rsi: { kind: "series", values: ohlcvData.map(() => null) } },
+        visual: null,
+      };
+    }
+  `);
+  assert.equal(nullNotAllowed.ok, false);
+  if (!nullNotAllowed.ok) assert.match(nullNotAllowed.errors.join("\\n"), /not nullable/);
+
+  const malformed = await compileContract(`
+    export function run({ ohlcvData }) {
+      return {
+        schemaVersion: 2,
+        outputSchema: { rsi: { kind: "scalar", valueType: "string", nullable: true } },
+        outputs: { rsi: { kind: "series", values: ohlcvData.map(() => 1) } },
+        visual: null,
+      };
+    }
+  `);
+  assert.equal(malformed.ok, false);
+  if (!malformed.ok) assert.match(malformed.errors.join("\\n"), /Output schema 'rsi'/);
+});
+
 test("compiles and validates every public ChartBuilder primitive", async () => {
   const result = await compileContract(`
     export function run({ ChartGenerator, ohlcvData }) {
@@ -393,6 +511,8 @@ test("serves and compiles the contract from index.ts", async () => {
       | {
           ok: true;
           result: {
+            schemaVersion: number;
+            outputSchema: Record<string, unknown>;
             outputs: Record<string, unknown>;
             visual: { charts: unknown[] } | null;
           };
@@ -400,7 +520,15 @@ test("serves and compiles the contract from index.ts", async () => {
       | { ok: false; errors: string[] };
 
     assert.equal(result.ok, true, result.ok ? undefined : result.errors.join("\n"));
-    if (result.ok) assert.equal(result.result.visual?.charts.length, 1);
+    if (result.ok) {
+      assert.equal(result.result.schemaVersion, 2);
+      assert.deepEqual(Object.keys(result.result.outputSchema), [
+        "macd",
+        "signal",
+        "histogram",
+      ]);
+      assert.equal(result.result.visual?.charts.length, 1);
+    }
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
