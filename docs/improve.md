@@ -5,7 +5,12 @@
 Permitir que una estrategia consulte un indicador con una clave legible:
 
 ```ts
-const rsi = snapshot?.indicators.get("RSI_WITH_EMA_9_v1");
+export const definition = {
+  run({ timeframes }) {
+    const snapshot = timeframes.get("1m");
+    const rsi = snapshot?.indicators.get("RSI_WITH_EMA_9_v1");
+  },
+};
 ```
 
 La nueva clave **no reemplaza el UUID existente**. Cada indicador publicado tendrá
@@ -101,6 +106,9 @@ contrato.
      conservar ese UUID como alias de compatibilidad hacia el mismo resultado.
      No retirar los alias hasta que exista una migración explícita de las
      estrategias afectadas; no establecer una fecha arbitraria de retirada.
+     La migración debe añadir a cada estrategia su declaración de dependencias
+     por `codeId` y el manifiesto correspondiente, aunque su código siga
+     consultando el snapshot mediante UUID.
      El alias no es otro indicador, no reemplaza el `codeId` y no debe usarse
      en estrategias nuevas.
    - Un alias UUID nunca debe ocultar un `codeId`; detectar y rechazar cualquier
@@ -135,6 +143,14 @@ contrato.
        ],
      }
      ```
+
+     Strategy Lab debe capturar esta lista como metadatos explícitos de la
+     estrategia y enviarla como `declaredIndicators`; no debe obtenerla
+     ejecutando ni evaluando `strategy.source`. La estrategia debe declarar la
+     misma lista en `definition.indicators`. Para estrategias existentes, la
+     migración debe añadir ambas declaraciones antes de exigir este manifiesto
+     en las solicitudes; mientras tanto, sus accesos por UUID se mantienen
+     mediante los alias de compatibilidad descritos arriba.
 
      El manifiesto permite resolver dependencias y validar el grafo antes de
      encolar el backtest. Ya dentro del worker aislado, se debe comprobar que
