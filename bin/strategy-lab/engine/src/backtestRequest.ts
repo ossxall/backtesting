@@ -1,5 +1,5 @@
 import { sha256 } from "./canonical.ts";
-import { CODE_ID_PATTERN, parseDeclaredIndicators } from "./dependencies.ts";
+import { isSupportedCodeId, parseDeclaredIndicators } from "./dependencies.ts";
 import { TIMEFRAMES, type DeclaredIndicator, type Timeframe } from "./types.ts";
 
 export const MAX_BACKTEST_REQUEST_BYTES = 256_000;
@@ -284,7 +284,7 @@ async function parsePublishedContract(
     typeof value.id !== "string" ||
     !UUID_PATTERN.test(value.id) ||
     typeof value.codeId !== "string" ||
-    !CODE_ID_PATTERN.test(value.codeId) ||
+    !isSupportedCodeId(value.codeId) ||
     typeof value.contractTs !== "string" ||
     value.contractTs.length === 0 ||
     new TextEncoder().encode(value.contractTs).byteLength > MAX_INDICATOR_CONTRACT_BYTES ||

@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { canonicalJson } from "./canonical.ts";
-import { CODE_ID_PATTERN } from "./dependencies.ts";
+import { isSupportedCodeId } from "./dependencies.ts";
 import { toOhlcvData } from "./dataset.ts";
 import {
   TIMEFRAMES,
@@ -128,7 +128,7 @@ async function requestedIndicators(
         }
         if (
           indicator.metadata.codeId !== undefined &&
-          !CODE_ID_PATTERN.test(indicator.metadata.codeId)
+          !isSupportedCodeId(indicator.metadata.codeId)
         ) {
           throw new TypeError(`Published indicator '${id}' has an invalid codeId.`);
         }

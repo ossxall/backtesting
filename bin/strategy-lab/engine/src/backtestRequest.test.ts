@@ -24,7 +24,7 @@ function requestWithIndicators(): BacktestRequest {
 
 describe("backtest HTTP request validation", () => {
   test("accepts UUIDs and a source string but rejects indicator parameters", () => {
-    const declaredIndicators = [{ codeId: "RSI_v1", timeframes: ["30m" as const] }];
+    const declaredIndicators = [{ codeId: "RSI_V1", timeframes: ["30m" as const] }];
     expect(parseBacktestRequest({
       dataset: "sample-market",
       indicators: { "30m": [indicatorId] },
@@ -64,7 +64,7 @@ describe("backtest HTTP request validation", () => {
         id: indicatorId,
         contractTs,
         sha256: sha256(contractTs),
-        codeId: "RSI_v1",
+        codeId: "RSI_V1",
         contractSchemaVersion: 1,
       });
     };
@@ -77,7 +77,7 @@ describe("backtest HTTP request validation", () => {
     expect(calls).toBe(1);
     expect(resolved.get(indicatorId)).toEqual({
       id: indicatorId,
-      codeId: "RSI_v1",
+      codeId: "RSI_V1",
       contractTs,
       sha256: sha256(contractTs),
       contractSchemaVersion: 1,
@@ -96,7 +96,7 @@ describe("backtest HTTP request validation", () => {
     });
     const payload = {
       id: indicatorId,
-      codeId: "RSI_v1",
+      codeId: "RSI_V1",
       contractTs,
       sha256: sha256(contractTs),
       contractSchemaVersion: 1,
@@ -121,9 +121,9 @@ describe("backtest HTTP request validation", () => {
   test("rejects an ID mismatch, unsupported schema, and content with a bad digest", async () => {
     const request = requestWithIndicators();
     const responses = [
-      { id: "00000000-0000-4000-8000-000000000000", codeId: "RSI_v1", contractTs: "x", sha256: sha256("x"), contractSchemaVersion: 1 },
-      { id: indicatorId, codeId: "RSI_v1", contractTs: "x", sha256: sha256("x"), contractSchemaVersion: 2 },
-      { id: indicatorId, codeId: "RSI_v1", contractTs: "changed", sha256: sha256("original"), contractSchemaVersion: 1 },
+      { id: "00000000-0000-4000-8000-000000000000", codeId: "RSI_V1", contractTs: "x", sha256: sha256("x"), contractSchemaVersion: 1 },
+      { id: indicatorId, codeId: "RSI_V1", contractTs: "x", sha256: sha256("x"), contractSchemaVersion: 2 },
+      { id: indicatorId, codeId: "RSI_V1", contractTs: "changed", sha256: sha256("original"), contractSchemaVersion: 1 },
     ];
 
     for (const payload of responses) {
@@ -144,8 +144,8 @@ describe("backtest HTTP request validation", () => {
       strategy: {
         source: "source",
         declaredIndicators: [
-          { codeId: "RSI_v1", timeframes: ["1m"] },
-          { codeId: "rsi_V1", timeframes: ["1h"] },
+          { codeId: "RSI_V1", timeframes: ["1m"] },
+          { codeId: "rsi_v1", timeframes: ["1h"] },
         ],
       },
     })).toThrow("Duplicate declared codeId");
@@ -153,11 +153,11 @@ describe("backtest HTTP request validation", () => {
     const request = parseBacktestRequest({
       dataset: "market",
       indicators: { "1h": [indicatorId] },
-      strategy: { source: "source", declaredIndicators: [{ codeId: "RSI_v1", timeframes: ["1m"] }] },
+      strategy: { source: "source", declaredIndicators: [{ codeId: "RSI_V1", timeframes: ["1m"] }] },
     });
     const contract = {
       id: indicatorId,
-      codeId: "RSI_v1",
+      codeId: "RSI_V1",
       contractTs: "source",
       sha256: sha256("source"),
       contractSchemaVersion: 1,

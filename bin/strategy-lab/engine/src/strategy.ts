@@ -14,7 +14,7 @@ import {
 } from "./types.ts";
 import { valueAtIndex } from "./indicators.ts";
 import { canonicalJson } from "./canonical.ts";
-import { CODE_ID_PATTERN } from "./dependencies.ts";
+import { isSupportedCodeId } from "./dependencies.ts";
 
 const STRATEGY_ROOT = new URL("../Strategy/", import.meta.url);
 const MAX_DECISION_VALUE_BYTES = 16_384;
@@ -187,7 +187,7 @@ function indicatorSnapshotsAtIndex(
   const explicitCodeKeys = new Set<string>();
   for (const indicator of selected) {
     const codeId = indicator.codeId ?? indicator.id;
-    if (!CODE_ID_PATTERN.test(codeId)) {
+    if (!isSupportedCodeId(codeId)) {
       throw new TypeError(`Indicator '${indicator.id}' has an invalid snapshot key.`);
     }
     const normalizedCodeId = codeId.toLowerCase();

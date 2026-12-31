@@ -174,7 +174,7 @@ async fn get_indicator_by_code_id(
     State(state): State<AppState>,
     AxumPath(raw_code_id): AxumPath<String>,
 ) -> Result<Json<IndicatorRecord>, ApiError> {
-    validate_code_id(raw_code_id.clone())?;
+    validate_lookup_code_id(&raw_code_id)?;
     let indicator = sqlx::query_as::<_, IndicatorRecord>(
         "SELECT id, code_id, name, description, source_sha256 AS sha256, \
          contract_schema_version, contract_ts, created_at::text AS created_at \
@@ -246,20 +246,39 @@ fn validate_code_id(code_id: String) -> Result<String, ApiError> {
     let length = code_id.len();
     if length == 0
         || length > 120
-        || !code_id.is_ascii()
         || !code_id
             .as_bytes()
             .first()
-            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+            .is_some_and(u8::is_ascii_uppercase)
+        || !code_id
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
         || !code_id
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
     {
         return Err(ApiError::bad_request(
-            "codeId must contain 1 to 120 ASCII characters, start with a letter or number, and contain only letters, numbers, '.', '_' or '-'.",
+            "codeId must contain 1 to 120 uppercase ASCII letters, numbers, or underscores; start with a letter; and end with a letter or number.",
         ));
     }
     Ok(code_id)
+}
+
+fn validate_lookup_code_id(code_id: &str) -> Result<(), ApiError> {
+    let bytes = code_id.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 120
+        || !bytes[0].is_ascii_alphanumeric()
+        || !bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return Err(ApiError::bad_request(
+            "codeId is not a valid catalog lookup key.",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_description(description: String) -> Result<String, ApiError> {
@@ -470,16 +489,32 @@ mod tests {
     }
 
     #[test]
-    fn code_ids_are_ascii_and_follow_the_stable_key_format() {
+    fn new_code_ids_follow_the_uppercase_stable_key_format() {
         assert_eq!(
-            validate_code_id("RSI_WITH_EMA_9_v1".to_owned()).unwrap(),
-            "RSI_WITH_EMA_9_v1"
+            validate_code_id("RSI_WITH_EMA_9_V1".to_owned()).unwrap(),
+            "RSI_WITH_EMA_9_V1"
         );
+        assert_eq!(validate_code_id("A".to_owned()).unwrap(), "A");
+        assert_eq!(validate_code_id("A__B9".to_owned()).unwrap(), "A__B9");
+        assert_eq!(validate_code_id("A".repeat(120)).unwrap().len(), 120);
         assert!(validate_code_id("".to_owned()).is_err());
         assert!(validate_code_id("_private".to_owned()).is_err());
+        assert!(validate_code_id("9PRIVATE".to_owned()).is_err());
+        assert!(validate_code_id("PRIVATE_".to_owned()).is_err());
+        assert!(validate_code_id("private".to_owned()).is_err());
+        assert!(validate_code_id("HAS-HYPHEN".to_owned()).is_err());
+        assert!(validate_code_id("HAS.PERIOD".to_owned()).is_err());
         assert!(validate_code_id("has space".to_owned()).is_err());
         assert!(validate_code_id("éclair".to_owned()).is_err());
         assert!(validate_code_id("a".repeat(121)).is_err());
+    }
+
+    #[test]
+    fn catalog_lookup_still_accepts_immutable_legacy_code_ids() {
+        assert!(validate_lookup_code_id("legacy_2d9bfdfb-54d8-4eb6-87d1-1dc4a1766da1").is_ok());
+        assert!(validate_lookup_code_id("RSI_v1").is_ok());
+        assert!(validate_lookup_code_id("_invalid").is_err());
+        assert!(validate_lookup_code_id("has space").is_err());
     }
 
     #[test]

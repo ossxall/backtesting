@@ -95,7 +95,9 @@ const isPublishNameValid = computed(
   () => publishName.value.trim().length > 0 && publishName.value.trim().length <= 120,
 )
 const isPublishCodeIdValid = computed(
-  () => /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(publishCodeId.value),
+  () =>
+    publishCodeId.value.length <= 120 &&
+    /^[A-Z](?:[A-Z0-9_]*[A-Z0-9])?(?![\s\S])/.test(publishCodeId.value),
 )
 
 let savedSource: string | null = null
@@ -717,13 +719,14 @@ function errorMessage(error: unknown): string {
               class="w-full"
               autofocus
               maxlength="120"
-              placeholder="For example, RSI_WITH_EMA_9_v1"
+              placeholder="For example, RSI_WITH_EMA_9_V1"
               color="neutral"
               :aria-invalid="publishCodeId.length > 0 && !isPublishCodeIdValid"
             />
             <template #hint>
-              Stable and immutable. Use letters, numbers, '.', '_' or '-'; start with a letter or number.
-              Functional changes require a new version, such as <code>_v2</code>.
+              Stable and immutable. Use uppercase letters, numbers, and underscores;
+              start with a letter and end with a letter or number.
+              Functional changes require a new version, such as <code>_V2</code>.
             </template>
           </UFormField>
           <UFormField class="w-full" label="Indicator name" required>

@@ -58,14 +58,19 @@ All catalog endpoints use JSON and are served under
 | `GET` | `/api/indicator-lab/indicators/get-indicator/{id}` | Return one catalog record, including `contractTs`. |
 | `GET` | `/api/indicator-lab/indicators/get-indicator-by-code-id/{codeId}` | Resolve a stable `codeId` case-insensitively and return the canonical UUID and contract. |
 
-`codeId` is a required, immutable 1–120 character ASCII identifier, unique
+New `codeId` values are required, immutable, and 1–120 characters: uppercase
+ASCII letters, digits, or underscores; they must start with a letter and end
+with a letter or digit. Consecutive underscores are allowed. IDs are unique
 without regard to case. Names are trimmed and unique without regard to case.
 The SHA-256 hash of the exact UTF-8 contract source is also unique. Duplicate
 code IDs, names, or source hashes return `409 Conflict`; invalid compiler
 results return `422 Unprocessable Entity`. The request body limit is 2 MB. The
-service does not update or delete published entries. Existing records receive
-deterministic `legacy_<UUID>` keys during migration and keep them permanently;
-publish a new indicator to introduce a readable key.
+service does not update or delete published entries. IDs published under the
+previous format, including deterministic `legacy_<UUID>` migration keys, remain
+readable and immutable for compatibility but cannot be used for new publications.
+Rows merged from the old catalog when `code_id` already exists receive
+`LEGACY_<UUID>` keys with UUID hyphens replaced by underscores; older
+migration fallbacks keep their original spelling.
 
 ## Routing
 

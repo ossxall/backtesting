@@ -8,7 +8,7 @@ Permitir que una estrategia consulte un indicador con una clave legible:
 export const definition = {
   run({ timeframes }) {
     const snapshot = timeframes.get("1m");
-    const rsi = snapshot?.indicators.get("RSI_WITH_EMA_9_v1");
+    const rsi = snapshot?.indicators.get("RSI_WITH_EMA_9_V1");
   },
 };
 ```
@@ -19,7 +19,7 @@ dos identificadores con propósitos distintos:
 - `id`: UUID técnico, usado por la API, las selecciones de `strategy-lab` y los
   registros persistidos.
 - `codeId`: clave estable para el código de las estrategias, por ejemplo
-  `RSI_WITH_EMA_9_v1`.
+  `RSI_WITH_EMA_9_V1`.
 
 En el código de una estrategia se usa `codeId`; el UUID queda como detalle de
 identidad y resolución del catálogo. No se debe exigir que el código de la
@@ -30,18 +30,22 @@ estrategia conozca ni persista UUIDs.
 - Es obligatorio al publicar y no se puede cambiar después.
 - Debe ser único en el catálogo, sin distinguir mayúsculas de minúsculas, para
   que una estrategia siempre resuelva la misma clave a un solo indicador.
-- Debe contener entre 1 y 120 caracteres ASCII, empezar con una letra o un
-  número y continuar únicamente con letras, números, `.`, `_` o `-`.
-- Se recomienda la convención `<INDICADOR>_v<N>`. Si cambia el comportamiento
+- Para nuevas publicaciones, debe contener entre 1 y 120 caracteres ASCII:
+  únicamente letras mayúsculas (`A`–`Z`), números (`0`–`9`) y `_`; debe empezar
+  con una letra y terminar con una letra o número. Se permiten `_` consecutivos.
+- Se recomienda la convención `<INDICADOR>_V<N>`. Si cambia el comportamiento
   del indicador, se publica una nueva versión con otro `codeId`; no se modifica
   el indicador publicado. Un `codeId` identifica una versión funcional
   inmutable.
+- Los `codeId` ya publicados con el formato anterior se conservan como
+  identificadores legacy inmutables. Se pueden seguir resolviendo para no romper
+  estrategias existentes, pero no se deben usar en nuevas publicaciones.
 - El nombre visible sigue siendo independiente de `codeId`.
 - El contrato de salida también debe mantenerse compatible con su
   `contractSchemaVersion`; la versión del contrato no sustituye la versión
   funcional identificada por `codeId`.
 
-La versión del ID (`_v1`) identifica la versión funcional del indicador. No es
+La versión del ID (`_V1`) identifica la versión funcional del indicador. No es
 lo mismo que `contractSchemaVersion`, que representa la versión del esquema del
 contrato.
 
@@ -49,7 +53,9 @@ contrato.
 
 1. **Base de datos**
    - Añadir `code_id TEXT` a `indicator_lab.catalog`, con validación del formato
-     y un índice único insensible a mayúsculas. Durante la migración la columna
+     nuevo para publicaciones nuevas e índice único insensible a mayúsculas.
+     Los valores previos que no cumplan el formato se conservan como legacy.
+     Durante la migración la columna
      puede ser nullable para permitir el backfill; al terminar, debe quedar
      `NOT NULL`.
    - Asignar `codeId` a los registros existentes durante la migración. Cuando
@@ -125,7 +131,7 @@ contrato.
      export const definition = {
        // ...
        indicators: [
-         { codeId: "RSI_WITH_EMA_9_v1", timeframes: ["1m"] },
+          { codeId: "RSI_WITH_EMA_9_V1", timeframes: ["1m"] },
        ],
        // ...
      };
@@ -139,7 +145,7 @@ contrato.
      strategy: {
        source: strategySource,
        declaredIndicators: [
-         { codeId: "RSI_WITH_EMA_9_v1", timeframes: ["1m"] },
+          { codeId: "RSI_WITH_EMA_9_V1", timeframes: ["1m"] },
        ],
      }
      ```
@@ -173,7 +179,7 @@ contrato.
      directamente por `codeId`:
 
      ```ts
-     const rsi = snapshot?.indicators.get("RSI_WITH_EMA_9_v1");
+      const rsi = snapshot?.indicators.get("RSI_WITH_EMA_9_V1");
      ```
 
    - El acceso dinámico desde `run` no debe depender de buscar indicadores por

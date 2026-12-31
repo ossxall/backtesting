@@ -362,7 +362,7 @@ async fn merge_legacy_catalog(
     let insert_sql = if target_has_code_id {
         "INSERT INTO indicator_lab.catalog \
          (id, code_id, name, description, contract_ts, source_sha256, contract_schema_version, created_at) \
-         SELECT id, 'legacy_' || id::text, name, description, contract_ts, source_sha256, contract_schema_version, created_at \
+         SELECT id, 'LEGACY_' || replace(upper(id::text), '-', '_'), name, description, contract_ts, source_sha256, contract_schema_version, created_at \
          FROM indicators.catalog ON CONFLICT DO NOTHING"
     } else {
         "INSERT INTO indicator_lab.catalog \

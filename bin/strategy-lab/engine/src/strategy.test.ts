@@ -55,7 +55,7 @@ describe("causal output availability", () => {
     const id = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
     const output: IndicatorOutput = {
       id,
-      codeId: "RSI_WITH_EMA_9_v1",
+      codeId: "RSI_WITH_EMA_9_V1",
       version: "1",
       timeframe: "1m",
       parameters: {},
@@ -70,14 +70,14 @@ describe("causal output availability", () => {
       new Map(),
     ).get("1m")!.indicators;
 
-    expect(snapshot.get("RSI_WITH_EMA_9_v1")).toEqual({
+    expect(snapshot.get("RSI_WITH_EMA_9_V1")).toEqual({
       current: { rsi: 42 },
       previous: null,
     });
-    expect(snapshot.get(id)).toBe(snapshot.get("RSI_WITH_EMA_9_v1"));
-    expect(snapshot.get("rsi_with_ema_9_V1")).toBe(snapshot.get("RSI_WITH_EMA_9_v1"));
-    expect(snapshot.get(id.toUpperCase())).toBe(snapshot.get("RSI_WITH_EMA_9_v1"));
-    expect(snapshot.has("rsi_with_ema_9_V1")).toBe(true);
+    expect(snapshot.get(id)).toBe(snapshot.get("RSI_WITH_EMA_9_V1"));
+    expect(snapshot.get("rsi_with_ema_9_v1")).toBe(snapshot.get("RSI_WITH_EMA_9_V1"));
+    expect(snapshot.get(id.toUpperCase())).toBe(snapshot.get("RSI_WITH_EMA_9_V1"));
+    expect(snapshot.has("rsi_with_ema_9_v1")).toBe(true);
   });
 
   test("throws when a strategy requests an indicator missing from the timeframe snapshot", async () => {
@@ -105,7 +105,7 @@ describe("causal output availability", () => {
   test("does not treat an indicator with no current data as missing", () => {
     const indicator: IndicatorOutput = {
       id: "rsi",
-      codeId: "RSI_v1",
+      codeId: "RSI_V1",
       version: "1",
       timeframe: "1m",
       parameters: {},
@@ -115,7 +115,7 @@ describe("causal output availability", () => {
     };
     const snapshot = outputSnapshot([indicator], {}, 0, new Map()).get("1m")!;
 
-    expect(snapshot.indicators.get("RSI_v1")).toEqual({
+    expect(snapshot.indicators.get("RSI_V1")).toEqual({
       current: null,
       previous: null,
     });
@@ -125,7 +125,7 @@ describe("causal output availability", () => {
     const firstId = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
     const duplicateCodeId: IndicatorOutput[] = [{
       id: firstId,
-      codeId: "RSI_v1",
+      codeId: "RSI_V1",
       version: "1",
       timeframe: "1m",
       parameters: {},
@@ -147,7 +147,7 @@ describe("causal output availability", () => {
 
     const aliasCollision: IndicatorOutput[] = [{
       ...duplicateCodeId[0]!,
-      codeId: "RSI_v1",
+      codeId: "RSI_V1",
     }, {
       ...duplicateCodeId[1]!,
       codeId: firstId,

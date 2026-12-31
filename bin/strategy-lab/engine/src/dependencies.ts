@@ -1,6 +1,16 @@
 import { TIMEFRAMES, type DeclaredIndicator, type Timeframe } from "./types.ts";
 
-export const CODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+/** Format required for newly published code IDs. */
+export const CODE_ID_PATTERN =
+  /^[A-Z](?:[A-Z0-9_]{0,118}[A-Z0-9])?(?![\s\S])/;
+
+/** Pre-existing immutable catalog IDs remain valid for compatibility. */
+export const LEGACY_CODE_ID_PATTERN =
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}(?![\s\S])/;
+
+export function isSupportedCodeId(value: string): boolean {
+  return CODE_ID_PATTERN.test(value) || LEGACY_CODE_ID_PATTERN.test(value);
+}
 
 export function parseDeclaredIndicators(value: unknown): DeclaredIndicator[] {
   if (!Array.isArray(value)) {
@@ -12,7 +22,7 @@ export function parseDeclaredIndicators(value: unknown): DeclaredIndicator[] {
     if (!isRecord(raw) || Object.keys(raw).some((key) => key !== "codeId" && key !== "timeframes")) {
       throw new TypeError(`declaredIndicators[${index}] has an invalid shape.`);
     }
-    if (typeof raw.codeId !== "string" || !CODE_ID_PATTERN.test(raw.codeId)) {
+    if (typeof raw.codeId !== "string" || !isSupportedCodeId(raw.codeId)) {
       throw new TypeError(`declaredIndicators[${index}].codeId is invalid.`);
     }
     const key = raw.codeId.toLowerCase();

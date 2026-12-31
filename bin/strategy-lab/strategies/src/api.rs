@@ -416,6 +416,8 @@ fn valid_strategy_node_data(data: &Map<String, Value>) -> bool {
 }
 
 fn valid_code_id(value: &str) -> bool {
+    // Strategy documents can contain immutable catalog IDs created before the
+    // uppercase-only publication rule, so accept the previous ASCII format here.
     let bytes = value.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 120
@@ -1119,6 +1121,16 @@ mod tests {
 
         document["declaredIndicators"][0]["timeframes"] = serde_json::json!(["1h"]);
         assert!(validate_document(document).is_err());
+    }
+
+    #[test]
+    fn strategy_documents_accept_new_and_immutable_legacy_code_ids() {
+        assert!(valid_code_id("RSI_WITH_EMA_9_V1"));
+        assert!(valid_code_id("legacy_2d9bfdfb-54d8-4eb6-87d1-1dc4a1766da1"));
+        assert!(valid_code_id("RSI_v1"));
+        assert!(!valid_code_id("_private"));
+        assert!(!valid_code_id("has space"));
+        assert!(!valid_code_id(&"A".repeat(121)));
     }
 
     #[test]

@@ -5,7 +5,7 @@ import { gzipSync } from "node:zlib";
 import { sha256 } from "./src/canonical.ts";
 import { calculateBacktest } from "./src/backtest.ts";
 import {
-  CODE_ID_PATTERN,
+  isSupportedCodeId,
   parseDeclaredIndicators,
 } from "./src/dependencies.ts";
 import type { JobInput } from "./src/jobs.ts";
@@ -136,7 +136,7 @@ function verifyJobInputManifest(input: JobInput): void {
       !contract ||
       typeof contract.id !== "string" ||
       typeof contract.codeId !== "string" ||
-      !CODE_ID_PATTERN.test(contract.codeId)
+      !isSupportedCodeId(contract.codeId)
     ) {
       throw new TypeError("Job input contains an invalid published indicator contract.");
     }
@@ -181,7 +181,7 @@ async function loadIndicators(input: JobInput): Promise<Map<string, IndicatorMod
     if (
       !selectedIds.has(contract.id) ||
       typeof contract.codeId !== "string" ||
-      !CODE_ID_PATTERN.test(contract.codeId) ||
+      !isSupportedCodeId(contract.codeId) ||
       contract.contractSchemaVersion !== 1 ||
       sha256(contract.contractTs) !== contract.sha256
     ) {
