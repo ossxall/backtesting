@@ -83,6 +83,32 @@ Los indicadores deben estar disponibles en cada timeframe donde se lean. Por
 ejemplo, este diseño requiere `RSI_FINAL_V1` tanto en `30m` como en `1h`; esta
 propuesta no introduce una sintaxis nueva para declarar esas dependencias.
 
+### Ejemplo mínimo con `30m` y `1h`
+
+```ts
+const onTimeframeClose = {
+  "30m": ({ candle, indicators, timeframes, index, decisionTime }) => {
+    // Evaluación al cerrar una vela de 30m.
+  },
+
+  "1h": ({ candle, indicators, timeframes, index, decisionTime }) => {
+    // Evaluación al cerrar una vela de 1h.
+  },
+};
+```
+
+Si cierra solo `30m`, se ejecuta el handler `"30m"`; si cierra solo `1h`, se
+ejecuta `"1h"`. Si ambos cierran en el mismo paso, se ejecutan ambos una vez
+cada uno, en el orden fijo de `TIMEFRAMES`, y reciben los snapshots disponibles
+en el mismo `decisionTime`. Cada handler recibe `candle` e `indicators` de su
+propio timeframe y puede consultar los demás mediante `timeframes`.
+
+Tal como está escrito el ejemplo, los cuerpos no retornan ningún valor, por lo
+que no generan decisiones. Un handler genera una decisión al retornar un
+resultado serializable, por ejemplo `return { action: "BUY" };`. Si ambos
+handlers retornan una decisión en el mismo paso, ambas se conservan como
+decisiones independientes, aunque compartan el mismo `index`.
+
 ### Contrato del contexto
 
 Cada handler recibe:
