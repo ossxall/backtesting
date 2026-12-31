@@ -106,10 +106,20 @@ El orden actual de `TIMEFRAMES` es `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`,
 `"30m"` se ejecuta antes que `"1h"`.
 
 Tal como está escrito el ejemplo, los cuerpos no retornan ningún valor, por lo
-que no generan decisiones. Un handler genera una decisión al retornar un
-resultado serializable, por ejemplo `return { action: "BUY" };`. Si ambos
-handlers retornan una decisión en el mismo paso, ambas se conservan como
-decisiones independientes, aunque compartan el mismo `index`.
+que no generan decisiones. Un handler genera una decisión al retornar un objeto
+serializable con esta forma:
+
+```ts
+type StrategyDecision = {
+  action: "BUY" | "SELL" | "HOLD";
+};
+```
+
+`BUY` y `SELL` son señales direccionales; `HOLD` es una señal explícita de no
+cambiar la posición. Son señales, no órdenes: su interpretación y ejecución
+corresponden a una capa externa. Si ambos handlers retornan una decisión en el
+mismo paso, ambas se conservan como decisiones independientes, aunque compartan
+el mismo `index`.
 
 ### Contrato del contexto
 
@@ -155,8 +165,9 @@ timeframe, no a la evaluación previa de 1m.
 - Cada handler puede producir como máximo una decisión por cierre. Si necesita
   emitir otra señal en un cierre posterior, se evaluará en la siguiente ejecución
   de ese handler.
-- `return;` (`undefined`) significa que no hay decisión. Cualquier resultado de
-  decisión debe ser serializable.
+- `return;` (`undefined`) significa que no hay decisión. Cualquier otro retorno
+  debe ser un objeto serializable con `action` igual a `BUY`, `SELL` o `HOLD`;
+  cualquier otra forma o valor de `action` es inválido.
 - Cada resultado debe conservar el timeframe disparador, el índice de la vela
   base y el valor. Cada decisión persistida también incluye `strategyId` y
   `strategyVersion`. El servicio `/strategies` asocia esos metadatos con los
