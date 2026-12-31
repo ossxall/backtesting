@@ -597,7 +597,6 @@ function stableJson(value: unknown): string {
           >
             <component :is="lucideIcons.settings" :size="15" aria-hidden="true" />
           </UButton>
-          <span class="draft-pill">DRAFT</span>
         </template>
         <strong v-else-if="activeView === 'indicator'">Indicator Lab</strong>
         <strong v-else>Backtests</strong>
@@ -1063,7 +1062,6 @@ function stableJson(value: unknown): string {
 .strategy-settings-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .strategy-settings-button svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
 .breadcrumb-slash { color: var(--ui-color-neutral-600); }
-.draft-pill { padding: 3px 6px; border: 1px solid var(--ui-border-accented); border-radius: 4px; color: var(--text-muted); font-size: var(--text-chart-legend); font-weight: 700; letter-spacing: .65px; }
 .topbar-actions { display: flex; align-items: center; gap: var(--fib-8); margin-left: auto; }
 .saved-state { display: flex; align-items: center; gap: 7px; color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); white-space: nowrap; }
 .saved-dot, .status-light { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
