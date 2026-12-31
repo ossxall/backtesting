@@ -766,6 +766,18 @@ function validateWorkerResult(
       previousTime = candle.time as number;
     }
   }
+  function hasCandleCloseAt(timeframe: Timeframe, closeTime: number): boolean {
+    const bars = candles[timeframe] ?? [];
+    const candleTime = closeTime - TIMEFRAME_MS[timeframe];
+    let low = 0;
+    let high = bars.length;
+    while (low < high) {
+      const middle = low + Math.floor((high - low) / 2);
+      if (bars[middle]!.time < candleTime) low = middle + 1;
+      else high = middle;
+    }
+    return low < bars.length && bars[low]!.time === candleTime;
+  }
   const seenIndicators = new Set<string>();
   for (const indicator of value.indicators) {
     if (
@@ -852,7 +864,7 @@ function validateWorkerResult(
     const timeframe = decision.timeframe as Timeframe;
     const decisionCandle = candles[BASE_TIMEFRAME]![decision.index as number]!;
     const closeTime = decisionCandle.time + TIMEFRAME_MS[BASE_TIMEFRAME];
-    if (!(candles[timeframe] ?? []).some((candle) => candle.time + TIMEFRAME_MS[timeframe] === closeTime)) {
+    if (!hasCandleCloseAt(timeframe, closeTime)) {
       throw new TypeError("Worker artifact decision is not attributed to a timeframe close.");
     }
     const decisionKey = `${decision.index}:${timeframe}:${input.strategy.id}:${input.strategy.version}`;

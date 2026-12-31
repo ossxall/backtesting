@@ -512,6 +512,17 @@ async function runBacktest() {
       return
     }
     if (saveState.value === 'unsaved') await persistStrategyChanges()
+    while (saveState.value === 'saving' || saveState.value === 'unsaved') {
+      if (saveInProgress) {
+        await saveInProgress
+        continue
+      }
+      if (saveState.value === 'unsaved' && persistedId.value && persistedRevision.value !== null) {
+        await persistStrategyChanges()
+        continue
+      }
+      break
+    }
     if (!persistedId.value || persistedRevision.value === null || saveState.value !== 'saved') {
       throw new Error('Save the current strategy before running a backtest.')
     }
