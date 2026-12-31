@@ -736,9 +736,9 @@ function errorMessage(error: unknown): string {
               :aria-invalid="publishCodeId.length > 0 && !isPublishCodeIdValid"
             />
             <template #help>
-              Stable and immutable. Use uppercase letters, numbers, and underscores;
-              start with a letter and end with a letter or number.
-              Functional changes require a new version, such as <code>_V2</code>.
+              Permanent ID: uppercase letters, numbers, and underscores. Start with a
+              letter; end with a letter or number. Functional changes need a new version
+              (e.g. <code>_V2</code>).
             </template>
           </UFormField>
           <UFormField class="w-full" label="Indicator name" required>
