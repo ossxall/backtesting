@@ -87,13 +87,9 @@ propuesta no introduce una sintaxis nueva para declarar esas dependencias.
 
 ```ts
 const onTimeframeClose = {
-  "30m": ({ candle, indicators, timeframes, index, decisionTime }) => {
-    // Evaluación al cerrar una vela de 30m.
-  },
+  "30m": ({ candle, indicators, timeframes, index, decisionTime }) => {},
 
-  "1h": ({ candle, indicators, timeframes, index, decisionTime }) => {
-    // Evaluación al cerrar una vela de 1h.
-  },
+  "1h": ({ candle, indicators, timeframes, index, decisionTime }) => {},
 };
 ```
 

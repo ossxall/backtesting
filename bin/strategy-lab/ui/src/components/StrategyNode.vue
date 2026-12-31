@@ -365,7 +365,7 @@ function removeTimeframe(timeframe: string) {
           @pointerdown.stop
           @click.stop="isStrategyEditorOpen = true"
         >
-          Edit strategy code
+          Open
         </UButton>
       </div>
       <DraggableModal
