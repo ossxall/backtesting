@@ -50,14 +50,26 @@ class StrictIndicatorSnapshotMap extends Map<string, IndicatorSnapshot> {
     super();
   }
 
+  private findCaseInsensitive(codeId: string): IndicatorSnapshot | undefined {
+    const normalizedCodeId = codeId.toLowerCase();
+    for (const [key, snapshot] of super.entries()) {
+      if (key.toLowerCase() === normalizedCodeId) return snapshot;
+    }
+    return undefined;
+  }
+
   override get(codeId: string): IndicatorSnapshot {
-    const snapshot = super.get(codeId);
+    const snapshot = super.get(codeId) ?? this.findCaseInsensitive(codeId);
     if (snapshot === undefined) {
       throw new Error(
         `Strategy requested indicator '${codeId}' that is not available in the '${this.timeframe}' timeframe.`,
       );
     }
     return snapshot;
+  }
+
+  override has(codeId: string): boolean {
+    return super.has(codeId) || this.findCaseInsensitive(codeId) !== undefined;
   }
 }
 

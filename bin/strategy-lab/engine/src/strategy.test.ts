@@ -75,6 +75,9 @@ describe("causal output availability", () => {
       previous: null,
     });
     expect(snapshot.get(id)).toBe(snapshot.get("RSI_WITH_EMA_9_v1"));
+    expect(snapshot.get("rsi_with_ema_9_V1")).toBe(snapshot.get("RSI_WITH_EMA_9_v1"));
+    expect(snapshot.get(id.toUpperCase())).toBe(snapshot.get("RSI_WITH_EMA_9_v1"));
+    expect(snapshot.has("rsi_with_ema_9_V1")).toBe(true);
   });
 
   test("throws when a strategy requests an indicator missing from the timeframe snapshot", async () => {
