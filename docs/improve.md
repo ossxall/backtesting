@@ -52,11 +52,17 @@ En esta forma:
 - `outputs` sigue conteniendo solo valores. El esquema no se replica en cada
   vela ni se mezcla con los snapshots.
 
-Los nombres `kind`, `valueType` y `nullable` son una propuesta de formato; deben
-definirse como parte del contrato versionado antes de implementarlo. Para la
-versión inicial, conviene admitir solo series numéricas y `null` opcional. No
-conviene diseñar ahora un mini lenguaje de esquemas genérico si el motor no
-soporta otros tipos de output.
+Para v2, estos campos quedan definidos como parte del contrato:
+
+- `kind` es obligatorio y solo admite `"series"`.
+- `valueType` es obligatorio y solo admite `"number"`.
+- `nullable` es obligatorio y debe ser booleano. Si es `false`, ningún elemento
+  de `values` puede ser `null`; si es `true`, cada elemento puede ser un número
+  finito o `null`.
+
+No se admiten otros tipos de output ni se infiere la nulabilidad a partir de
+datos de ejemplo. No conviene diseñar ahora un mini lenguaje de esquemas genérico
+si el motor no soporta otros tipos de output.
 
 ## Qué ocurre hoy
 
@@ -157,8 +163,8 @@ contrato y no aceptarse desde el cliente como metadata arbitraria.
 
 El formato actual exige `schemaVersion: 1` y no admite `outputSchema`. Hacer que
 este campo sea requerido y que tenga semántica nueva es un cambio de contrato:
-se recomienda introducir una versión nueva, en vez de alterar silenciosamente
-v1. Al implementarlo, hay que coordinar:
+v2 requiere `outputSchema`; v1 conserva el formato y la validación actuales.
+No se debe alterar silenciosamente v1. Al implementarlo, hay que coordinar:
 
 - el tipo y runtime validator del compilador;
 - la constante `CONTRACT_SCHEMA_VERSION` y el registro/respuesta de publicación;
@@ -166,10 +172,13 @@ v1. Al implementarlo, hay que coordinar:
 - la lectura y validación de contratos en Strategy Lab;
 - el job enviado al worker de backtest y al worker de chequeo de estrategias.
 
-Los contratos v1 existentes pueden seguir usando el tipo genérico
-`Record<string, number | null>` mientras se republiquen, o se puede exigir su
-migración explícita. No se debe asumir que un contrato v1 tiene un esquema de
-claves que nunca declaró.
+Los contratos v1 existentes siguen siendo válidos y usan el tipo genérico
+`Record<string, number | null>`. No se les infiere ni se les inventa un esquema:
+por tanto, v1 no detecta referencias a claves inexistentes en Strategy Lab. La
+migración a v2 es explícita y requiere actualizar y volver a publicar el
+contrato; solo es necesaria para obtener validación y tipos específicos por
+clave. Las consultas y ejecuciones deben conservar la versión publicada para
+aplicar el validador y los tipos correspondientes a cada contrato.
 
 ## Pruebas necesarias
 
@@ -190,8 +199,10 @@ claves que nunca declaró.
 
 Adoptar `outputSchema` como propiedad de nivel superior del resultado de
 `run()` es coherente con la forma propuesta y mantiene separados metadatos y
-datos. La condición para que el diseño sea seguro y útil es tratarlo como parte
-del contrato publicado: validarlo estrictamente, fijarlo al publicar, compararlo
-en runtime y pasarlo como metadata confiable al validador de estrategias. Sin
-ese flujo, el campo solo documentaría el output y no proporcionaría tipos
-específicos ni garantías adicionales.
+datos. v2 debe requerir el esquema y limitarlo a series numéricas, con
+`nullable` explícito; v1 debe seguir soportado con tipos genéricos hasta que se
+migre y vuelva a publicar explícitamente. Para que v2 sea seguro y útil, hay que
+tratar el esquema como parte del contrato publicado: validarlo estrictamente,
+fijarlo al publicar, compararlo en runtime y pasarlo como metadata confiable al
+validador de estrategias. Sin ese flujo, el campo solo documentaría el output
+y no proporcionaría tipos específicos ni garantías adicionales.
