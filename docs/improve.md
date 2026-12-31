@@ -82,8 +82,13 @@ formato; no se envuelve en `definition` ni incluye `id`, `version`, `run`,
 identidad y la versión fuera del código y las asocia con las decisiones.
 
 Los indicadores deben estar disponibles en cada timeframe donde se lean. Por
-ejemplo, este diseño requiere `RSI_FINAL_V1` tanto en `30m` como en `1h`; esta
-propuesta no introduce una sintaxis nueva para declarar esas dependencias.
+ejemplo, si un handler consulta `RSI_FINAL_V1` en `30m` y otro lo consulta en
+`1h`, el indicador debe estar disponible en ambos timeframes. La estrategia
+únicamente consulta los indicadores mediante `indicators` o
+`timeframes.get(<timeframe>).indicators`; no declara sus dependencias. La
+configuración y disponibilidad de los indicadores se resuelven fuera del código
+de la estrategia mediante los mecanismos existentes. Esta propuesta no añade
+una sintaxis para declarar esas dependencias.
 
 ### Ejemplo mínimo con `30m` y `1h`
 
