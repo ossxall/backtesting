@@ -6,22 +6,15 @@ import { sha256 } from "./canonical.ts";
 describe("isolated implementation identity", () => {
   test("binds a strategy identity to its source digest", async () => {
     const sourceHash = sha256("strategy source v1");
-    const definition = {
-      id: "sample-rule",
-      version: "1.0.0",
-      run: () => true,
-    };
+    const implementation = { onTimeframeClose: { "1m": () => undefined } };
     const prepared = await prepareStrategy({
-      strategy: { id: definition.id, version: definition.version },
-    }, definition, sourceHash);
+      strategy: { id: "sample-strategy", version: "1.0.0" },
+    }, implementation, sourceHash);
 
     expect(strategyIdentity(prepared)).toEqual({
-      rules: [{
-        id: "sample-rule",
-        version: "1.0.0",
-        parameters: {},
-        evaluateOn: ["1m"],
-      }],
+      id: "sample-strategy",
+      version: "1.0.0",
+      onTimeframeClose: ["1m"],
       sourceHash,
     });
   });

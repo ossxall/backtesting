@@ -511,10 +511,13 @@ async function runBacktest() {
       }
       return
     }
-    const strategyDocument = strategyStore.toDocument()
+    if (saveState.value === 'unsaved') await persistStrategyChanges()
+    if (!persistedId.value || persistedRevision.value === null || saveState.value !== 'saved') {
+      throw new Error('Save the current strategy before running a backtest.')
+    }
     const config = buildBacktestConfig(
       strategyStore.nodes.map((node) => node.data),
-      strategyDocument.declaredIndicators ?? [],
+      { id: persistedId.value, version: String(persistedRevision.value) },
     )
     isBacktestRunning.value = true
     const result = await submitBacktest(config)

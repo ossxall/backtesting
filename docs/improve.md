@@ -4,10 +4,10 @@
 
 ### Estado
 
-Propuesta de diseño; no forma parte de la API actual del motor. Este diseño
-define `onTimeframeClose` como el único mecanismo de ejecución de una estrategia:
-no usa `run` ni `evaluateOn`. La identidad y la versión de la estrategia son
-responsabilidad del servicio `/strategies`, no del motor.
+Implementado en el motor Strategy Lab. `onTimeframeClose` es el único mecanismo
+de ejecución de una estrategia: no usa `run` ni `evaluateOn`. La identidad y la
+versión vienen del servicio `/strategies`; el motor las asocia con cada decisión
+sin leerlas del código ejecutable.
 
 ### Objetivo
 
@@ -231,7 +231,7 @@ que un error en cualquier handler falla el backtest.
 
 ### Estado
 
-Propuesta de validación fail-fast para el motor de backtesting.
+Implementado como validación fail-fast del motor de backtesting.
 
 ### Requisito
 

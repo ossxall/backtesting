@@ -7,13 +7,15 @@ import { resampleCandles } from "./resample.ts";
 import { evaluateStrategy, prepareStrategy, strategyIdentity } from "./strategy.ts";
 import { ENGINE_VERSION, PERSISTENCE_SCHEMA_VERSION } from "./constants.ts";
 import {
+  BASE_TIMEFRAME,
   TIMEFRAMES,
   TIMEFRAME_MS,
   type BacktestConfig,
   type BacktestResult,
   type Candle,
   type IndicatorModule,
-  type StrategyRuleDefinition,
+  type StrategyImplementation,
+  type Timeframe,
 } from "./types.ts";
 
 export { ENGINE_VERSION, PERSISTENCE_SCHEMA_VERSION } from "./constants.ts";
@@ -26,7 +28,7 @@ export interface RunBacktestOptions {
   datasetPath: string;
   config?: BacktestConfig;
   indicatorImplementations?: ReadonlyMap<string, IndicatorModule>;
-  strategyImplementation?: StrategyRuleDefinition;
+  strategyImplementation?: StrategyImplementation;
   strategySourceHash?: string;
   onProgress?: (event: BacktestProgressEvent) => void;
 }
@@ -99,7 +101,9 @@ export async function calculateBacktest(options: RunBacktestOptions): Promise<Ba
     Object.fromEntries(
       TIMEFRAMES.map((timeframe) => [
         timeframe,
-        timeframe === "1m" ? candles1m : resampleCandles(candles1m, timeframe),
+        timeframe === BASE_TIMEFRAME
+          ? candles1m
+          : resampleCandles(candles1m, timeframe as Exclude<Timeframe, "1m">),
       ]),
     ) as Record<(typeof TIMEFRAMES)[number], Candle[]>, progress);
   const strategy = await runPhase("prepare_strategy", () => prepareStrategy(
@@ -134,7 +138,7 @@ export async function calculateBacktest(options: RunBacktestOptions): Promise<Ba
       ),
       alignment: "UTC",
       weeklyAnchor: "Monday",
-      incomplete: "discard",
+      incomplete: "discard-boundary-windows-only",
     },
   }), progress);
   return runPhase("build_result", () => ({

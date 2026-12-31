@@ -44,7 +44,11 @@ describe("isolated backtest jobs", () => {
       version: 1,
       dataset: "sample-market",
       indicators: {},
-      strategy: { source: "x".repeat(MAX_JOB_INPUT_BYTES), declaredIndicators: [] },
+      strategy: {
+        id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
+        version: "1",
+        source: "x".repeat(MAX_JOB_INPUT_BYTES),
+      },
       contracts: [],
     })).rejects.toThrow("aggregate size limit");
 

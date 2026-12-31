@@ -1,9 +1,9 @@
 # Backtesting engine
 
-The engine reads a UTC 1-minute OHLCV Parquet dataset, validates it, derives
-complete UTC-aligned candles for the UI's supported timeframes, runs configured
-indicators and a strategy, and atomically stores complete results in SQLite. It
-does not execute orders.
+The engine reads a UTC 1-minute OHLCV Parquet dataset, rejects missing or
+non-consecutive minutes, derives complete UTC-aligned candles for the UI's
+supported timeframes, runs configured indicators and a strategy, and atomically
+stores complete results in SQLite. It does not execute orders.
 
 ```sh
 bun install
@@ -38,8 +38,10 @@ request with no strategy and no indicators can still run synchronously and
 returns a compact result summary.
 
 The engine supports `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`,
-`8h`, `12h`, `1d`, `3d`, and `1w`. Resampling requires complete minute bars;
-daily windows are UTC-aligned and weekly candles start Monday at 00:00 UTC.
+`8h`, `12h`, `1d`, `3d`, and `1w`. Raw minute bars must be strictly
+consecutive. Resampling rejects gaps and processes only complete windows;
+partial windows at the dataset boundaries are omitted. Daily windows are
+UTC-aligned and weekly candles start Monday at 00:00 UTC.
 
 The CLI reads its configuration from `config.json` in this directory and writes
 `backtests.sqlite` inside this directory. The required `dataset` value is a
@@ -71,32 +73,55 @@ for every configured timeframe. Each indicator exports `definition` metadata
 (stable id/version, fixed parameters, and output nullability) alongside the
 fixed contract `run({ ChartGenerator, ohlcvData })`; when metadata is kept
 outside an immutable implementation, it may be provided by
-`Indicators/<id>.metadata.ts` instead. Strategy modules are
-loaded from `Strategy/<id>.ts` (or `.js`) and export a `definition` containing
-an `id`, `version`, and `run({ index, candle, timeframes, parameters })`. Rules
-may also declare `evaluateOn`, a list of timeframe closes that trigger
-evaluation. For example, `evaluateOn: ["30m"]` runs a rule only when a new
-30-minute candle closes. Unspecified schedules default to `["1m"]` for
-compatibility with existing rules. The `timeframes` map contains the latest
-closed candle and indicator values for each timeframe. Indicator values include
-current and previous outputs; `isNewCandle` is true only on a decision step
-that can see a newly closed candle. This lets rules use causal, cross-timeframe
-values without reading future candles.
+`Indicators/<id>.metadata.ts` instead.
 
-Only one strategy rule can be configured at a time; it runs when one of its
-declared `evaluateOn` timeframes closes. Its selected metadata is reused when
-creating the backtest identity. An unknown configured id (or a module whose
-declared id does not match) is an error. Omitting `strategy` disables strategy
-evaluation; explicit empty lists remain available to disable indicators.
+Strategy modules export only `onTimeframeClose`, a non-empty map whose keys are
+supported timeframe names. The isolated API source is the declaration itself;
+the worker exposes it as a module export. For example:
+
+```ts
+const onTimeframeClose = {
+  "30m": ({ candle, indicators, timeframes, index, decisionTime }) => {
+    const rsi = indicators.get("RSI_FINAL_V1");
+    const prior = rsi.previous?.rsi;
+    const current = rsi.current?.rsi;
+    if (typeof prior === "number" && typeof current === "number" &&
+        prior <= 30 && current > 30) return { action: "BUY" };
+  },
+};
+```
+
+The five context fields are supplied to every handler. `candle` and
+`indicators` belong to the triggering timeframe; `timeframes` provides the
+latest closed snapshots (with `candle: null` before a timeframe's first close);
+`index` identifies the base 1m candle; and `decisionTime` is its close time.
+Handlers run synchronously in `TIMEFRAMES` order when their own timeframe
+closes. Simultaneous closes run each matching handler once and preserve each
+decision separately. A handler returns `undefined` for no signal, or exactly
+`{ action: "BUY" | "SELL" | "HOLD" }`. These are signals, not orders.
+
+Indicator availability is configured outside strategy source. A handler can
+read an indicator only in timeframes where that indicator is selected. Strategy
+identity (`id`) and version are supplied separately by the strategies service,
+not declared in executable code. Omitting `strategy` disables strategy
+evaluation; explicit empty indicator lists remain available to disable
+indicators.
 Indicator modules calculate their aligned series for the dataset; the engine
 supplies the strategy with only the values available at each decision step.
 Custom indicators must not use future candles when calculating earlier series
 values.
 
+Replay emits one frame for each processed base candle, including frames with no
+decisions. Each frame has a `decisions` array, timeframe indicator snapshots,
+and the observable state; order/portfolio fields are empty or `null` because
+this engine does not simulate orders. Replay metadata includes the dataset hash
+and path, processed range, strategy identity/version, engine version, config,
+and persistence schema version.
+
 The replay API is separate from calculation:
 
 ```ts
-import { openReplay } from "../replay-service/index.ts";
+import { openReplay } from "../replay/index.ts";
 
 const replay = openReplay("backtests.sqlite", backtestId);
 const firstFrame = replay.next();

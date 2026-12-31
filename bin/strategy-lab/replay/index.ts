@@ -1,18 +1,49 @@
-import { openReadDatabase } from "../engine/src/persistence.ts";
+import { existsSync } from "node:fs";
+import { openDatabase, openReadDatabase } from "../engine/src/persistence.ts";
 import {
+  BASE_TIMEFRAME,
   TIMEFRAMES,
   TIMEFRAME_MS,
   type Candle,
+  type PersistedDecision,
   type Timeframe,
 } from "../engine/src/types.ts";
 
+export interface ReplayMetadata {
+  backtestId: string;
+  dataset: string | null;
+  datasetPath: string;
+  datasetHash: string;
+  granularity: Timeframe;
+  range: {
+    startTime: number | null;
+    endTime: number | null;
+    candleCount: number;
+  };
+  strategy: { id: string; version: string } | null;
+  config: Record<string, unknown>;
+  engineVersion: string;
+  persistenceSchemaVersion: number;
+}
+
 export interface ReplayFrame {
+  index: number;
+  time: number;
   candle: Candle;
   outputs: Record<Timeframe, Record<string, unknown> | null>;
-  decision: Record<string, unknown> | null;
+  decisions: PersistedDecision[];
+  state: {
+    orders: unknown[];
+    executions: unknown[];
+    balance: number | null;
+    positions: unknown[];
+    equity: number | null;
+    costs: number | null;
+  };
 }
 
 export interface Replay {
+  metadata: ReplayMetadata;
   next(): ReplayFrame | null;
   prev(): ReplayFrame | null;
   close(): void;
@@ -23,38 +54,90 @@ interface OutputRow {
   outputs_json: string;
 }
 
-interface DecisionRow {
-  rule_id: string;
-  decision_json: string;
-}
-
 interface CountRow {
   count: number;
+  startTime: number | null;
+  lastTime: number | null;
+}
+
+interface BacktestRow {
+  id: string;
+  datasetPath: string;
+  datasetHash: string;
+  configJson: string;
+  engineVersion: string;
+  schemaVersion: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function openReplay(databasePath: string, backtestId: string): Replay {
+  if (!existsSync(databasePath)) {
+    throw new Error(`Backtest '${backtestId}' was not found.`);
+  }
+  // Apply pending schema migrations before opening the replay connection readonly.
+  openDatabase(databasePath).close();
   const db = openReadDatabase(databasePath);
   try {
     const backtest = db
-      .query("SELECT id FROM backtests WHERE id = ?")
-      .get(backtestId);
+      .query(`
+        SELECT
+          id,
+          dataset_path AS datasetPath,
+          dataset_hash AS datasetHash,
+          config_json AS configJson,
+          engine_version AS engineVersion,
+          schema_version AS schemaVersion
+        FROM backtests WHERE id = ?
+      `)
+      .get(backtestId) as BacktestRow | null;
     if (!backtest) {
       throw new Error(`Backtest '${backtestId}' was not found.`);
     }
+    const config: unknown = JSON.parse(backtest.configJson);
+    if (!isRecord(config)) throw new TypeError("Persisted backtest config is invalid.");
 
     const countRow = db
       .query(`
-        SELECT COUNT(*) AS count
+        SELECT
+          COUNT(*) AS count,
+          MIN(time) AS startTime,
+          MAX(time) AS lastTime
         FROM candles
-        WHERE backtest_id = ? AND timeframe = '1m'
+        WHERE backtest_id = ? AND timeframe = ?
       `)
-      .get(backtestId) as CountRow | null;
+      .get(backtestId, BASE_TIMEFRAME) as CountRow | null;
     const candleCount = Number(countRow?.count ?? 0);
+    const strategyConfig = isRecord(config.strategy) ? config.strategy : null;
+    const metadata: ReplayMetadata = {
+      backtestId,
+      dataset: typeof config.dataset === "string" ? config.dataset : null,
+      datasetPath: backtest.datasetPath,
+      datasetHash: backtest.datasetHash,
+      granularity: BASE_TIMEFRAME,
+      range: {
+        startTime: countRow?.startTime ?? null,
+        endTime: countRow?.lastTime === null || countRow?.lastTime === undefined
+          ? null
+          : countRow.lastTime + TIMEFRAME_MS[BASE_TIMEFRAME],
+        candleCount,
+      },
+      strategy: strategyConfig &&
+          typeof strategyConfig.id === "string" &&
+          typeof strategyConfig.version === "string"
+        ? { id: strategyConfig.id, version: strategyConfig.version }
+        : null,
+      config,
+      engineVersion: backtest.engineVersion,
+      persistenceSchemaVersion: Number(backtest.schemaVersion),
+    };
 
     const readCandle = db.query(`
       SELECT candle_index AS "index", time, open, high, low, close, volume
       FROM candles
-      WHERE backtest_id = ? AND timeframe = '1m' AND candle_index = ?
+      WHERE backtest_id = ? AND timeframe = ? AND candle_index = ?
     `);
     const readLatestClosedCandle = db.query(`
       SELECT candle_index AS "index", time, open, high, low, close, volume
@@ -74,10 +157,10 @@ export function openReplay(databasePath: string, backtestId: string): Replay {
       ORDER BY output.indicator_id
     `);
     const readDecisions = db.query(`
-      SELECT rule_id, decision_json
+      SELECT timeframe, strategy_id AS strategyId,
+        strategy_version AS strategyVersion, decision_json AS decisionJson
       FROM decisions
       WHERE backtest_id = ? AND candle_index = ?
-      ORDER BY rule_id
     `);
 
     let cursor = -1;
@@ -88,10 +171,10 @@ export function openReplay(databasePath: string, backtestId: string): Replay {
     }
 
     function frameAt(index: number): ReplayFrame | null {
-      const candle = readCandle.get(backtestId, index) as Candle | null;
+      const candle = readCandle.get(backtestId, BASE_TIMEFRAME, index) as Candle | null;
       if (!candle) return null;
 
-      const cutoff = candle.time + TIMEFRAME_MS["1m"];
+      const cutoff = candle.time + TIMEFRAME_MS[BASE_TIMEFRAME];
       const outputs = Object.fromEntries(
         TIMEFRAMES.map((timeframe) => {
           const closedCandle = readLatestClosedCandle.get(
@@ -119,20 +202,43 @@ export function openReplay(databasePath: string, backtestId: string): Replay {
         }),
       ) as Record<Timeframe, Record<string, unknown> | null>;
 
-      const decisions = readDecisions.all(backtestId, index) as DecisionRow[];
-      const decision = decisions.length
-        ? Object.fromEntries(
-            decisions.map((row) => [
-              row.rule_id,
-              JSON.parse(row.decision_json) as unknown,
-            ]),
-          )
-        : null;
+      const decisions = (readDecisions.all(backtestId, index) as Array<{
+        timeframe: Timeframe;
+        strategyId: string;
+        strategyVersion: string;
+        decisionJson: string;
+      }>).map((row): PersistedDecision => ({
+        index,
+        timeframe: row.timeframe,
+        strategyId: row.strategyId,
+        strategyVersion: row.strategyVersion,
+        value: JSON.parse(row.decisionJson) as PersistedDecision["value"],
+      })).sort((left, right) =>
+        TIMEFRAMES.indexOf(left.timeframe) - TIMEFRAMES.indexOf(right.timeframe) ||
+        left.strategyId.localeCompare(right.strategyId) ||
+        left.strategyVersion.localeCompare(right.strategyVersion)
+      );
 
-      return { candle, outputs, decision };
+      return {
+        index: candle.index,
+        time: candle.time,
+        candle,
+        outputs,
+        decisions,
+        // This engine records signals only; it has no order or portfolio simulator.
+        state: {
+          orders: [],
+          executions: [],
+          balance: null,
+          positions: [],
+          equity: null,
+          costs: null,
+        },
+      };
     }
 
     return {
+      metadata,
       next(): ReplayFrame | null {
         assertOpen();
         const nextIndex = cursor + 1;

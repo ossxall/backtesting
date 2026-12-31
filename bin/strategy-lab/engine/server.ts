@@ -6,15 +6,15 @@ import { connect, StringCodec, type NatsConnection } from "nats";
 import { BACKTEST_DATABASE_FILE, runBacktest } from "./src/backtest.ts";
 import {
   BacktestRequestError,
-  assertDeclaredIndicatorsMatchSelection,
   type HttpFetch,
   MAX_BACKTEST_REQUEST_BYTES,
   parseBacktestRequest,
   resolvePublishedIndicatorContracts,
-  resolveDeclaredIndicatorContracts,
 } from "./src/backtestRequest.ts";
 import {
+  BASE_TIMEFRAME,
   TIMEFRAMES,
+  TIMEFRAME_MS,
   type BacktestConfig,
   type BacktestResult,
   type Candle,
@@ -263,12 +263,6 @@ export function createApiServer(options: ApiServerOptions = {}) {
             indicatorsServiceUrl,
             options.fetch ?? fetch,
           );
-          const declaredContracts = await resolveDeclaredIndicatorContracts(
-            backtestRequest,
-            indicatorsServiceUrl,
-            options.fetch ?? fetch,
-          );
-          assertDeclaredIndicatorsMatchSelection(backtestRequest, contracts, declaredContracts);
           if (needsWorker) {
             if (!await isolatedRunnerReady()) {
               throw new BacktestRequestError(
@@ -690,7 +684,9 @@ async function loadDatasetCandles(datasetPath: string): Promise<Record<Timeframe
   return Object.fromEntries(
     TIMEFRAMES.map((timeframe) => [
       timeframe,
-      timeframe === "1m" ? minuteCandles : resampleCandles(minuteCandles, timeframe),
+      timeframe === BASE_TIMEFRAME
+        ? minuteCandles
+        : resampleCandles(minuteCandles, timeframe as Exclude<Timeframe, "1m">),
     ]),
   ) as Record<Timeframe, Candle[]>;
 }
@@ -817,11 +813,9 @@ function validateWorkerResult(
   }
   if (input.strategy) {
     if (!isRecord(value.config.strategy) ||
-      typeof value.config.strategy.id !== "string" ||
-      typeof value.config.strategy.version !== "string" ||
-      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(value.config.strategy.id) ||
-      value.config.strategy.version.length === 0 ||
-      value.config.strategy.version.length > 128 ||
+      Object.keys(value.config.strategy).some((key) => key !== "id" && key !== "version") ||
+      value.config.strategy.id !== input.strategy.id ||
+      value.config.strategy.version !== input.strategy.version ||
       value.strategyHash !== sha256(input.strategy.source)) {
       throw new TypeError("Worker artifact is missing strategy identity.");
     }
@@ -832,18 +826,40 @@ function validateWorkerResult(
   }
   let decisionBytes = 0;
   if (value.decisions.length > 100_000) throw new RangeError("Worker artifact contains too many decisions.");
+  const seenDecisions = new Set<string>();
   for (const decision of value.decisions) {
     if (
       !isRecord(decision) ||
       !Number.isSafeInteger(decision.index) ||
       (decision.index as number) < 0 ||
-      (decision.index as number) >= (candleLengths["1m"] ?? 0) ||
-      typeof decision.ruleId !== "string" ||
-      (isRecord(value.config.strategy) && decision.ruleId !== value.config.strategy.id) ||
-      !("value" in decision)
+      (decision.index as number) >= (candleLengths[BASE_TIMEFRAME] ?? 0) ||
+      typeof decision.timeframe !== "string" ||
+      !TIMEFRAMES.includes(decision.timeframe as Timeframe) ||
+      !input.strategy ||
+      decision.strategyId !== input.strategy.id ||
+      decision.strategyVersion !== input.strategy.version ||
+      !isRecord(decision.value) ||
+      Object.keys(decision.value).length !== 1 ||
+      !["BUY", "SELL", "HOLD"].includes(decision.value.action as string)
     ) {
       throw new TypeError("Worker artifact contains an invalid strategy decision.");
     }
+    if (Object.keys(decision).some((key) =>
+      !["index", "timeframe", "strategyId", "strategyVersion", "value"].includes(key)
+    )) {
+      throw new TypeError("Worker artifact decision contains unsupported fields.");
+    }
+    const timeframe = decision.timeframe as Timeframe;
+    const decisionCandle = candles[BASE_TIMEFRAME]![decision.index as number]!;
+    const closeTime = decisionCandle.time + TIMEFRAME_MS[BASE_TIMEFRAME];
+    if (!(candles[timeframe] ?? []).some((candle) => candle.time + TIMEFRAME_MS[timeframe] === closeTime)) {
+      throw new TypeError("Worker artifact decision is not attributed to a timeframe close.");
+    }
+    const decisionKey = `${decision.index}:${timeframe}:${input.strategy.id}:${input.strategy.version}`;
+    if (seenDecisions.has(decisionKey)) {
+      throw new TypeError("Worker artifact contains duplicate decisions for one timeframe close.");
+    }
+    seenDecisions.add(decisionKey);
     const serializedDecision = JSON.stringify(decision.value);
     decisionBytes += Buffer.byteLength(serializedDecision);
     if (Buffer.byteLength(serializedDecision) > 16_384 || decisionBytes > 16_000_000) {

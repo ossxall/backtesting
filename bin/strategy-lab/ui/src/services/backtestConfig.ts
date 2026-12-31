@@ -1,17 +1,23 @@
-import type { DeclaredIndicator, StrategyData } from '../blocks'
+import type { StrategyData } from '../blocks'
 
 export type BacktestConfig = {
   dataset: string
   indicators: Record<string, string[]>
   strategy: {
+    id: string
+    version: string
     source: string
-    declaredIndicators: DeclaredIndicator[]
   }
+}
+
+export type BacktestStrategyIdentity = {
+  id: string
+  version: string
 }
 
 export function buildBacktestConfig(
   blocks: readonly StrategyData[],
-  declaredIndicators: DeclaredIndicator[],
+  identity: BacktestStrategyIdentity,
 ): BacktestConfig {
   const dataset = blocks.find((block) => block.blockId === 'dataset')?.datasetId
   if (!dataset) throw new Error('Select a dataset before running the backtest.')
@@ -37,6 +43,6 @@ export function buildBacktestConfig(
   return {
     dataset,
     indicators,
-    strategy: { source: strategySource, declaredIndicators },
+    strategy: { ...identity, source: strategySource },
   }
 }

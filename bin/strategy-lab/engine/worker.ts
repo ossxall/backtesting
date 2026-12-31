@@ -4,17 +4,14 @@ import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { sha256 } from "./src/canonical.ts";
 import { calculateBacktest } from "./src/backtest.ts";
-import {
-  isSupportedCodeId,
-  parseDeclaredIndicators,
-} from "./src/dependencies.ts";
+import { isSupportedCodeId } from "./src/dependencies.ts";
 import type { JobInput } from "./src/jobs.ts";
 import type {
   BacktestConfig,
   BacktestResult,
   IndicatorModule,
   IndicatorMetadata,
-  StrategyRuleDefinition,
+  StrategyImplementation,
 } from "./src/types.ts";
 import { TIMEFRAMES } from "./src/types.ts";
 import {
@@ -89,8 +86,13 @@ async function loadInput(): Promise<JobInput> {
     !Array.isArray(value.contracts) ||
     (value.strategy !== undefined &&
       (!isRecord(value.strategy) ||
+        typeof value.strategy.id !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value.strategy.id) ||
+        typeof value.strategy.version !== "string" ||
+        value.strategy.version.trim().length === 0 ||
+        value.strategy.version.length > 128 ||
         typeof value.strategy.source !== "string" ||
-        !Array.isArray(value.strategy.declaredIndicators)))
+        value.strategy.source.trim().length === 0))
   ) {
     throw new TypeError("Invalid job input schema.");
   }
@@ -113,61 +115,11 @@ async function loadInput(): Promise<JobInput> {
     }
   }
   if (value.strategy !== undefined) {
-    if (Object.keys(value.strategy).some((key) => key !== "source" && key !== "declaredIndicators")) {
+    if (Object.keys(value.strategy).some((key) => !["id", "version", "source"].includes(key))) {
       throw new TypeError("Job input strategy contains unsupported fields.");
     }
-    parseDeclaredIndicators(value.strategy.declaredIndicators);
   }
   return value as unknown as JobInput;
-}
-
-function verifyJobInputManifest(input: JobInput): void {
-  if (!input.strategy) return;
-  const declaredIndicators = parseDeclaredIndicators(input.strategy.declaredIndicators);
-  const selectedPairs = new Set(
-    Object.entries(input.indicators).flatMap(([timeframe, ids]) =>
-      ids.map((id) => `${id.toLowerCase()}:${timeframe}`)
-    ),
-  );
-  const contractsByCodeId = new Map<string, JobInput["contracts"][number]>();
-  const contractsById = new Map<string, JobInput["contracts"][number]>();
-  for (const contract of input.contracts) {
-    if (
-      !contract ||
-      typeof contract.id !== "string" ||
-      typeof contract.codeId !== "string" ||
-      !isSupportedCodeId(contract.codeId)
-    ) {
-      throw new TypeError("Job input contains an invalid published indicator contract.");
-    }
-    const codeKey = contract.codeId.toLowerCase();
-    if (contractsByCodeId.has(codeKey) || contractsById.has(contract.id.toLowerCase())) {
-      throw new TypeError("Job input contains duplicate published indicator identities.");
-    }
-    contractsByCodeId.set(codeKey, contract);
-    contractsById.set(contract.id.toLowerCase(), contract);
-  }
-  const declaredPairs = new Set<string>();
-  for (const dependency of declaredIndicators) {
-    const contract = contractsByCodeId.get(dependency.codeId.toLowerCase());
-    if (!contract) {
-      throw new TypeError(`Declared codeId '${dependency.codeId}' has no resolved job contract.`);
-    }
-    if (contractsById.get(contract.id.toLowerCase())?.codeId !== contract.codeId) {
-      throw new TypeError("The job manifest and resolved contracts are inconsistent.");
-    }
-    for (const timeframe of dependency.timeframes) {
-      declaredPairs.add(`${contract.id.toLowerCase()}:${timeframe}`);
-    }
-  }
-  if (
-    selectedPairs.size !== declaredPairs.size ||
-    [...selectedPairs].some((pair) => !declaredPairs.has(pair))
-  ) {
-    throw new TypeError(
-      "The job manifest does not match the selected indicator UUID/timeframe pairs.",
-    );
-  }
 }
 
 async function loadIndicators(input: JobInput): Promise<Map<string, IndicatorModule>> {
@@ -243,36 +195,27 @@ function containsNull(value: unknown): boolean {
   return false;
 }
 
-async function loadStrategy(source: string): Promise<StrategyRuleDefinition> {
+async function loadStrategy(source: string): Promise<StrategyImplementation> {
   await mkdir(CODE_DIR, { recursive: true, mode: 0o700 });
   const sourcePath = join(CODE_DIR, "strategy.ts");
-  await writeFile(sourcePath, source, { encoding: "utf8", mode: 0o400 });
-  const imported = await import(pathToFileURL(sourcePath).href) as {
-    definition?: Partial<StrategyRuleDefinition>;
-  };
-  const definition = imported.definition;
-  if (
-    !definition ||
-    typeof definition.run !== "function" ||
-    typeof definition.id !== "string" ||
-    !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(definition.id) ||
-    typeof definition.version !== "string" ||
-    definition.version.length === 0 ||
-    definition.version.length > 128
-  ) {
-    throw new TypeError("Strategy source must export a valid definition with id, version, and run().");
+  await writeFile(sourcePath, `${source}\nexport { onTimeframeClose };\n`, {
+    encoding: "utf8",
+    mode: 0o400,
+  });
+  const imported = await import(pathToFileURL(sourcePath).href) as Record<string, unknown>;
+  if (Object.keys(imported).length !== 1 || !Object.hasOwn(imported, "onTimeframeClose")) {
+    throw new TypeError("Strategy source must export only onTimeframeClose.");
   }
-  return definition as StrategyRuleDefinition;
+  return { onTimeframeClose: imported.onTimeframeClose as StrategyImplementation["onTimeframeClose"] };
 }
 
 async function main(): Promise<void> {
   const input = await runWorkerPhase("load_input", loadInput);
-  await runWorkerPhase("verify_dependencies", () => verifyJobInputManifest(input));
   const indicatorImplementations = await runWorkerPhase(
     "load_indicators",
     () => loadIndicators(input),
   );
-  let strategyImplementation: StrategyRuleDefinition | undefined;
+  let strategyImplementation: StrategyImplementation | undefined;
   let strategySourceHash: string | undefined;
   const config: BacktestConfig = {
     dataset: input.dataset,
@@ -285,8 +228,8 @@ async function main(): Promise<void> {
       () => loadStrategy(input.strategy!.source),
     );
     config.strategy = {
-      id: strategyImplementation.id,
-      version: strategyImplementation.version,
+      id: input.strategy.id,
+      version: input.strategy.version,
     };
   }
 

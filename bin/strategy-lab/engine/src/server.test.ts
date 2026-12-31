@@ -244,7 +244,11 @@ describe("discoverDatasets", () => {
         body: JSON.stringify({
           dataset: "market-data",
           indicators: {},
-          strategy: { source: "export const definition = {};", declaredIndicators: [] },
+          strategy: {
+            id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
+            version: "1",
+            source: "const onTimeframeClose = {};",
+          },
         }),
       });
       expect(strategyRequest.status).toBe(503);
@@ -306,11 +310,10 @@ describe("discoverDatasets", () => {
     }
   });
 
-  test("rejects declared codeId/timeframe mismatches before checking the runner or queueing", async () => {
+  test("strategy code does not declare indicator dependencies", async () => {
     const { datasetDir } = await createFixture();
     await writeFile(join(datasetDir, "market-data.parquet"), "");
     const id = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
-    const codeId = "RSI_v1";
     const contractTs = "export function run() { return {}; }";
     let runnerChecks = 0;
     const server = createApiServer({
@@ -323,19 +326,17 @@ describe("discoverDatasets", () => {
         const url = new URL(String(input));
         if (url.hostname === "runner.test") {
           runnerChecks += 1;
-          return Response.json({ ready: true });
+          return Response.json({ ready: false });
         }
         return Response.json({
           id,
-          codeId,
+          codeId: "RSI_v1",
           contractTs,
           sha256: sha256(contractTs),
           contractSchemaVersion: 1,
         });
       }) as HttpFetch,
-      publishJob: async () => {
-        throw new Error("A mismatched request must not be queued.");
-      },
+      publishJob: async () => { throw new Error("An unavailable runner must not be queued."); },
     });
 
     try {
@@ -348,17 +349,18 @@ describe("discoverDatasets", () => {
             dataset: "market-data",
             indicators: { "30m": [id] },
             strategy: {
-              source: "export const definition = {};",
-              declaredIndicators: [{ codeId, timeframes: ["1h"] }],
+              id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
+              version: "1",
+              source: "const onTimeframeClose = { '1h': ({ indicators }) => indicators.get('RSI_v1') };",
             },
           }),
         },
       );
-      expect(response.status).toBe(422);
+      expect(response.status).toBe(503);
       await expect(response.json()).resolves.toMatchObject({
-        error: expect.stringContaining("including timeframes"),
+        error: expect.stringContaining("runner"),
       });
-      expect(runnerChecks).toBe(0);
+      expect(runnerChecks).toBe(1);
     } finally {
       server.stop(true);
     }
@@ -402,8 +404,9 @@ describe("discoverDatasets", () => {
           dataset: "market-data",
           indicators: {},
           strategy: {
-            source: "export const definition = { id: 'sample', version: '1', indicators: [], run() {} };",
-            declaredIndicators: [],
+            id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
+            version: "1",
+            source: "const onTimeframeClose = { '1m': () => undefined };",
           },
         }),
       });
@@ -425,7 +428,11 @@ describe("discoverDatasets", () => {
       await expect(claim.json()).resolves.toMatchObject({
         input: {
           dataset: "market-data",
-          strategy: { source: expect.any(String), declaredIndicators: [] },
+          strategy: {
+            id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
+            version: "1",
+            source: expect.any(String),
+          },
         },
       });
 
@@ -442,11 +449,14 @@ describe("discoverDatasets", () => {
         id: "c".repeat(64),
         createdAt: "2026-03-01T12:30:00.000Z",
         datasetHash: sha256(""),
-        strategyHash: sha256("export const definition = { id: 'sample', version: '1', indicators: [], run() {} };"),
+        strategyHash: sha256("const onTimeframeClose = { '1m': () => undefined };"),
         config: {
           dataset: "market-data",
           indicators: {},
-          strategy: { id: "sample", version: "1" },
+          strategy: {
+            id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
+            version: "1",
+          },
         },
         indicators: [],
         decisions: [],
@@ -474,7 +484,7 @@ describe("discoverDatasets", () => {
         event: "backtest_job_result_accepted",
         jobId: queued.jobId,
       }));
-      expect(infoLogs.join("\n")).not.toContain("export const definition");
+      expect(infoLogs.join("\n")).not.toContain("const onTimeframeClose");
       expect(errorLogs.map((entry) => JSON.parse(entry))).toContainEqual(expect.objectContaining({
         event: "backtest_job_internal_request_failed",
         jobId: queued.jobId,

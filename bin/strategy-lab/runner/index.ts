@@ -653,15 +653,23 @@ export function createRunner(options: RunnerOptions = {}) {
         const diagnostics = error instanceof WorkerExecutionError
           ? error.details
           : errorFields(error);
-        const messageText = reason === "worker_error" &&
-            typeof diagnostics.workerPhase === "string" &&
-            typeof diagnostics.workerErrorType === "string"
-          ? `Backtest failed during ${diagnostics.workerPhase} (${diagnostics.workerErrorType}).`
-          : reason === "timeout"
-          ? "Backtest exceeded the worker time limit."
-          : reason === "oom"
-          ? "Backtest exceeded the worker memory limit."
-          : "Isolated worker execution failed.";
+        const workerPhase = diagnostics.workerPhase;
+        const workerErrorType = diagnostics.workerErrorType;
+        let messageText = "Isolated worker execution failed.";
+        if (reason === "worker_error") {
+          if (workerPhase === "read_dataset" && workerErrorType === "TypeError") {
+            messageText =
+              "Dataset validation failed. Check timestamp order, uniqueness, one-minute continuity, and OHLCV values.";
+          } else if (workerPhase === "resample_candles" && workerErrorType === "TypeError") {
+            messageText = "Dataset contains a minute gap that prevents complete timeframe resampling.";
+          } else if (typeof workerPhase === "string" && typeof workerErrorType === "string") {
+            messageText = `Backtest failed during ${workerPhase} (${workerErrorType}).`;
+          }
+        } else if (reason === "timeout") {
+          messageText = "Backtest exceeded the worker time limit.";
+        } else if (reason === "oom") {
+          messageText = "Backtest exceeded the worker memory limit.";
+        }
         await failMessage(message, jobId, messageText, deliveryCount, {
           failureReason: reason,
           ...diagnostics,

@@ -4,39 +4,13 @@ import {
   outputSnapshot,
   prepareStrategy,
   strategyIdentity,
-  type PreparedStrategy,
 } from "./strategy.ts";
 import type {
   Candle,
   IndicatorOutput,
-  StrategyRuleDefinition,
+  StrategyImplementation,
   Timeframe,
-  TimeframeSnapshot,
 } from "./types.ts";
-
-const rsi30mConfirmedBy1h: StrategyRuleDefinition = {
-  id: "rsi-30m-confirmed-by-1h",
-  version: "1.0.0",
-  evaluateOn: ["30m"],
-  run({ timeframes }) {
-    const snapshot30m = timeframes.get("30m");
-    if (!snapshot30m?.isNewCandle) return undefined;
-    const rsi30m = snapshot30m.indicators.get("rsi");
-    const current30m = rsi30m?.current?.rsi;
-    const previous30m = rsi30m?.previous?.rsi;
-    const rsi1h = timeframes.get("1h")?.indicators.get("rsi")?.current?.rsi;
-    if (
-      typeof current30m !== "number" ||
-      typeof previous30m !== "number" ||
-      typeof rsi1h !== "number"
-    ) {
-      return undefined;
-    }
-    if (previous30m < 30 && current30m >= 30 && rsi1h > 50) return "BUY";
-    if (previous30m > 70 && current30m <= 70 && rsi1h < 50) return "SELL";
-    return undefined;
-  },
-};
 
 function bars(timeframe: Timeframe, times: number[]): Candle[] {
   return times.map((time, index) => ({
@@ -50,334 +24,309 @@ function bars(timeframe: Timeframe, times: number[]): Candle[] {
   }));
 }
 
-describe("causal output availability", () => {
-  test("uses codeId as the snapshot key and retains the UUID compatibility alias", () => {
-    const id = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
-    const output: IndicatorOutput = {
-      id,
-      codeId: "RSI_WITH_EMA_9_V1",
-      version: "1",
-      timeframe: "1m",
-      parameters: {},
-      schemaVersion: 1,
-      outputs: { rsi: { kind: "series", values: [42] } },
-      visual: {},
-    };
-    const snapshot = outputSnapshot(
-      [output],
-      { "1m": bars("1m", [0]) },
-      60_000,
-      new Map(),
-    ).get("1m")!.indicators;
+function rsiOutput(timeframe: Timeframe, values: number[]): IndicatorOutput {
+  return {
+    id: `${timeframe}-rsi`,
+    codeId: "RSI_FINAL_V1",
+    version: "1",
+    timeframe,
+    parameters: {},
+    schemaVersion: 1,
+    outputs: { rsi: { kind: "series", values } },
+    visual: {},
+  };
+}
 
-    expect(snapshot.get("RSI_WITH_EMA_9_V1")).toEqual({
-      current: { rsi: 42 },
-      previous: null,
-    });
-    expect(snapshot.get(id)).toBe(snapshot.get("RSI_WITH_EMA_9_V1"));
-    expect(snapshot.get("rsi_with_ema_9_v1")).toBe(snapshot.get("RSI_WITH_EMA_9_V1"));
-    expect(snapshot.get(id.toUpperCase())).toBe(snapshot.get("RSI_WITH_EMA_9_V1"));
-    expect(snapshot.has("rsi_with_ema_9_v1")).toBe(true);
-  });
-
-  test("throws when a strategy requests an indicator missing from the timeframe snapshot", async () => {
-    const implementation: StrategyRuleDefinition = {
-      id: "missing-indicator",
-      version: "1.0.0",
-      run({ timeframes }) {
-        timeframes.get("1m")!.indicators.get("MISSING_v1");
-        return "BUY";
-      },
-    };
-    const strategy = await prepareStrategy({
-      strategy: { id: implementation.id, version: implementation.version },
-    }, implementation);
-
-    await expect(evaluateStrategy(
-      { "1m": bars("1m", [0]) },
-      [],
-      strategy,
-    )).rejects.toThrow(
-      "Strategy requested indicator 'MISSING_v1' that is not available in the '1m' timeframe.",
-    );
-  });
-
-  test("does not treat an indicator with no current data as missing", () => {
-    const indicator: IndicatorOutput = {
-      id: "rsi",
-      codeId: "RSI_V1",
-      version: "1",
-      timeframe: "1m",
-      parameters: {},
-      schemaVersion: 1,
-      outputs: {},
-      visual: {},
-    };
-    const snapshot = outputSnapshot([indicator], {}, 0, new Map()).get("1m")!;
-
-    expect(snapshot.indicators.get("RSI_V1")).toEqual({
-      current: null,
-      previous: null,
-    });
-  });
-
-  test("rejects codeId duplicates and UUID aliases that would shadow codeIds", () => {
-    const firstId = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
-    const duplicateCodeId: IndicatorOutput[] = [{
-      id: firstId,
-      codeId: "RSI_V1",
-      version: "1",
-      timeframe: "1m",
-      parameters: {},
-      schemaVersion: 1,
-      outputs: {},
-      visual: {},
-    }, {
-      id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
-      codeId: "rsi_V1",
-      version: "1",
-      timeframe: "1m",
-      parameters: {},
-      schemaVersion: 1,
-      outputs: {},
-      visual: {},
-    }];
-    expect(() => outputSnapshot(duplicateCodeId, {}, 0, new Map()))
-      .toThrow("Duplicate indicator codeId");
-
-    const aliasCollision: IndicatorOutput[] = [{
-      ...duplicateCodeId[0]!,
-      codeId: "RSI_V1",
-    }, {
-      ...duplicateCodeId[1]!,
-      codeId: firstId,
-    }];
-    expect(() => outputSnapshot(aliasCollision, {}, 0, new Map()))
-      .toThrow("UUID alias collides with a codeId");
-  });
-
-  test("makes only closed candles available and includes exact close times", () => {
+describe("timeframe-close strategy handlers", () => {
+  test("provides causal closed snapshots and exposes the exact close time", () => {
     const candles = {
       "1m": bars("1m", [0, 60_000, 120_000]),
-      "30m": bars("30m", [0, 30 * 60_000]),
+      "30m": bars("30m", [0]),
       "1h": bars("1h", [0]),
     };
-    const indicators: IndicatorOutput[] = [
-      {
-        id: "minute",
-        version: "1",
-        timeframe: "1m",
-        parameters: {},
-        schemaVersion: 1,
-        outputs: { value: { kind: "series", values: [10, 20, 30] } },
-        visual: {},
-      },
-      {
-        id: "half-hour",
-        version: "1",
-        timeframe: "30m",
-        parameters: {},
-        schemaVersion: 1,
-        outputs: {
-          fast: { kind: "series", values: [100, 200] },
-          slow: { kind: "series", values: [80, 90] },
-        },
-        visual: {},
-      },
-      {
-        id: "hour",
-        version: "1",
-        timeframe: "1h",
-        parameters: {},
-        schemaVersion: 1,
-        outputs: { value: { kind: "series", values: [1000] } },
-        visual: {},
-      },
+    const indicators = [
+      rsiOutput("1m", [10, 20, 30]),
+      rsiOutput("30m", [45]),
+      rsiOutput("1h", [60]),
     ];
-
-    const previousIndices = new Map<Timeframe, number>();
-    const first = outputSnapshot(indicators, candles, 60_000, previousIndices);
-    expect(first.get("1m")).toEqual({
-      candle: candles["1m"][0]!,
-      isNewCandle: true,
-      indicators: new Map([["minute", { current: { value: 10 }, previous: null }]]),
-    });
-    expect(first.get("30m")).toEqual({
-      candle: null,
-      isNewCandle: false,
-      indicators: new Map([["half-hour", { current: null, previous: null }]]),
+    const snapshots = outputSnapshot(indicators, candles, 60_000, new Map());
+    expect(snapshots.get("1m")?.candle).toEqual(candles["1m"]![0]);
+    expect(snapshots.get("30m")?.candle).toBeNull();
+    expect(snapshots.get("1h")?.candle).toBeNull();
+    expect(snapshots.get("1m")?.indicators.get("RSI_FINAL_V1")).toEqual({
+      current: { rsi: 10 },
+      previous: null,
     });
 
-    const at30m = outputSnapshot(indicators, candles, 30 * 60_000, previousIndices);
-    expect(at30m.get("30m")).toEqual({
-      candle: candles["30m"][0]!,
-      isNewCandle: true,
-      indicators: new Map([["half-hour", { current: { fast: 100, slow: 80 }, previous: null }]]),
-    });
-
-    const stillAtSame30m = outputSnapshot(indicators, candles, 31 * 60_000, previousIndices);
-    expect(stillAtSame30m.get("30m")?.isNewCandle).toBe(false);
-
-    const at1h = outputSnapshot(indicators, candles, 60 * 60_000, previousIndices);
-    expect(at1h.get("30m")).toEqual({
-      candle: candles["30m"][1]!,
-      isNewCandle: true,
-      indicators: new Map([
-        [
-          "half-hour",
-          { current: { fast: 200, slow: 90 }, previous: { fast: 100, slow: 80 } },
-        ],
-      ]),
-    });
-    expect(at1h.get("1h")).toEqual({
-      candle: candles["1h"][0]!,
-      isNewCandle: true,
-      indicators: new Map([["hour", { current: { value: 1000 }, previous: null }]]),
-    });
+    const atExact30mClose = outputSnapshot(
+      indicators,
+      { ...candles, "30m": bars("30m", [0]) },
+      30 * 60_000,
+      new Map(),
+    );
+    expect(atExact30mClose.get("30m")?.candle?.index).toBe(0);
+    expect(atExact30mClose.get("1h")?.candle).toBeNull();
   });
 
-  test("RSI strategy emits a new 30m threshold crossing confirmed by 1h", () => {
-    const timeframes = (
-      current: number | null,
-      previous: number | null,
-      hourly: number | null,
-      isNewCandle = true,
-    ): ReadonlyMap<Timeframe, TimeframeSnapshot> => new Map([
-      ["30m", {
-        candle: null,
-        isNewCandle,
-        indicators: new Map([
-          ["rsi", {
-            current: current === null ? null : { rsi: current },
-            previous: previous === null ? null : { rsi: previous },
-          }],
-        ]),
-      }],
-      ["1h", {
-        candle: null,
-        isNewCandle: false,
-        indicators: new Map([
-          ["rsi", {
-            current: hourly === null ? null : { rsi: hourly },
-            previous: null,
-          }],
-        ]),
-      }],
-    ]);
-
-    expect(rsi30mConfirmedBy1h.run({
-      index: 0,
-      candle: bars("1m", [0])[0]!,
-      timeframes: timeframes(31, 29, 60),
-    })).toBe("BUY");
-    expect(rsi30mConfirmedBy1h.run({
-      index: 1,
-      candle: bars("1m", [60_000])[0]!,
-      timeframes: timeframes(31, 29, 60, false),
-    })).toBeUndefined();
-    expect(rsi30mConfirmedBy1h.run({
-      index: 2,
-      candle: bars("1m", [120_000])[0]!,
-      timeframes: timeframes(69, 71, 40),
-    })).toBe("SELL");
-    expect(rsi30mConfirmedBy1h.run({
-      index: 3,
-      candle: bars("1m", [180_000])[0]!,
-      timeframes: timeframes(null, null, null),
-    })).toBeUndefined();
-  });
-
-  test("evaluates the configured 30m and 1h RSI strategy on a new 30m close", async () => {
+  test("passes the handler candle, indicators, timeframes, base index, and decisionTime", async () => {
     const candles = {
-      "1m": bars(
-        "1m",
-        Array.from({ length: 60 }, (_, index) => index * 60_000),
-      ),
+      "1m": bars("1m", Array.from({ length: 60 }, (_, index) => index * 60_000)),
       "30m": bars("30m", [0, 30 * 60_000]),
       "1h": bars("1h", [0]),
     };
-    const indicators: IndicatorOutput[] = [{
-      id: "rsi",
-      version: "1",
-      timeframe: "30m",
-      parameters: {},
-      schemaVersion: 1,
-      outputs: { rsi: { kind: "series", values: [29, 31] } },
-      visual: {},
-    }, {
-      id: "rsi",
-      version: "1",
-      timeframe: "1h",
-      parameters: {},
-      schemaVersion: 1,
-      outputs: { rsi: { kind: "series", values: [60] } },
-      visual: {},
-    }];
-
-    const strategy = await prepareStrategy({
-      strategy: {
-        id: "rsi-30m-confirmed-by-1h",
-        version: "1.0.0",
+    const seen: Array<Record<string, unknown>> = [];
+    const implementation: StrategyImplementation = {
+      onTimeframeClose: {
+        "30m": (context) => {
+          seen.push({
+            timeframe: "30m",
+            candle: context.candle,
+            sameIndicators: context.indicators === context.timeframes.get("30m")?.indicators,
+            index: context.index,
+            decisionTime: context.decisionTime,
+            closed1h: context.timeframes.get("1h")?.candle,
+          });
+        },
+        "1h": (context) => {
+          seen.push({
+            timeframe: "1h",
+            candle: context.candle,
+            sameIndicators: context.indicators === context.timeframes.get("1h")?.indicators,
+            index: context.index,
+            decisionTime: context.decisionTime,
+            closed30m: context.timeframes.get("30m")?.candle,
+          });
+        },
       },
-    }, rsi30mConfirmedBy1h);
-    expect(await evaluateStrategy(candles, indicators, strategy)).toEqual([
-      { index: 59, ruleId: "rsi-30m-confirmed-by-1h", value: "BUY" },
+    };
+    const prepared = await prepareStrategy({
+      strategy: { id: "strategy-id", version: "5" },
+    }, implementation);
+
+    expect(await evaluateStrategy(candles, [], prepared)).toEqual([]);
+    expect(seen).toEqual([
+      {
+        timeframe: "30m",
+        candle: candles["30m"]![0],
+        sameIndicators: true,
+        index: 29,
+        decisionTime: 30 * 60_000,
+        closed1h: null,
+      },
+      {
+        timeframe: "30m",
+        candle: candles["30m"]![1],
+        sameIndicators: true,
+        index: 59,
+        decisionTime: 60 * 60_000,
+        closed1h: candles["1h"]![0],
+      },
+      {
+        timeframe: "1h",
+        candle: candles["1h"]![0],
+        sameIndicators: true,
+        index: 59,
+        decisionTime: 60 * 60_000,
+        closed30m: candles["30m"]![1],
+      },
     ]);
   });
 
-  test("dispatches the single strategy on its declared closes once when triggers coincide", async () => {
+  test("keeps simultaneous decisions independent, attributed, and ordered", async () => {
     const calls: string[] = [];
-    const strategy: PreparedStrategy = {
-      rule: {
-        evaluateOn: ["30m", "1h"],
-        parameters: {},
-        definition: {
-          id: "count-timeframe-closes",
-          version: "1.0.0",
-          evaluateOn: ["30m", "1h"],
-          run({ index }) {
-            calls.push(`close:${index}`);
-          },
+    const implementation: StrategyImplementation = {
+      onTimeframeClose: {
+        "1h": () => {
+          calls.push("1h");
+          return { action: "SELL" };
+        },
+        "30m": () => {
+          calls.push("30m");
+          return { action: "BUY" };
         },
       },
-      identity: [],
     };
+    const prepared = await prepareStrategy({
+      strategy: { id: "strategy-id", version: "7" },
+    }, implementation);
     const candles = {
       "1m": bars("1m", Array.from({ length: 60 }, (_, index) => index * 60_000)),
       "30m": bars("30m", [0, 30 * 60_000]),
       "1h": bars("1h", [0]),
     };
 
-    expect(await evaluateStrategy(candles, [], strategy)).toEqual([]);
-    expect(calls).toEqual(["close:29", "close:59"]);
-  });
-
-  test("prepares only the configured injected strategy", async () => {
-    const defaultStrategy = await prepareStrategy({});
-    expect(strategyIdentity(defaultStrategy)).toEqual([]);
-
-    const configuredStrategy = await prepareStrategy({
-      strategy: {
-        id: "rsi-30m-confirmed-by-1h",
-        version: "1.0.0",
-      },
-    }, rsi30mConfirmedBy1h);
-    expect(strategyIdentity(configuredStrategy)).toEqual([
+    expect(await evaluateStrategy(candles, [], prepared)).toEqual([
       {
-        id: "rsi-30m-confirmed-by-1h",
-        version: "1.0.0",
-        parameters: {},
-        evaluateOn: ["30m"],
+        index: 29,
+        timeframe: "30m",
+        strategyId: "strategy-id",
+        strategyVersion: "7",
+        value: { action: "BUY" },
+      },
+      {
+        index: 59,
+        timeframe: "30m",
+        strategyId: "strategy-id",
+        strategyVersion: "7",
+        value: { action: "BUY" },
+      },
+      {
+        index: 59,
+        timeframe: "1h",
+        strategyId: "strategy-id",
+        strategyVersion: "7",
+        value: { action: "SELL" },
       },
     ]);
+    expect(calls).toEqual(["30m", "30m", "1h"]);
   });
 
-  test("rejects a configured strategy that does not exist", async () => {
-    await expect(prepareStrategy({
-      strategy: {
-        id: "missing",
-        version: "1.0.0",
+  test("accepts an explicit HOLD signal", async () => {
+    const prepared = await prepareStrategy({ strategy: { id: "strategy-id", version: "1" } }, {
+      onTimeframeClose: { "1m": () => ({ action: "HOLD" }) },
+    });
+    expect(await evaluateStrategy({ "1m": bars("1m", [0]) }, [], prepared)).toEqual([{
+      index: 0,
+      timeframe: "1m",
+      strategyId: "strategy-id",
+      strategyVersion: "1",
+      value: { action: "HOLD" },
+    }]);
+  });
+
+  test("uses current and previous values from their own timeframe only", async () => {
+    const candles = {
+      "1m": bars("1m", Array.from({ length: 60 }, (_, index) => index * 60_000)),
+      "30m": bars("30m", [0, 30 * 60_000]),
+      "1h": bars("1h", [0]),
+    };
+    const implementation: StrategyImplementation = {
+      onTimeframeClose: {
+        "30m": ({ indicators, timeframes }) => {
+          const own = indicators.get("RSI_FINAL_V1");
+          const confirm = timeframes.get("1h")!.indicators.get("RSI_FINAL_V1");
+          if (own.previous?.rsi === 29 && own.current?.rsi === 31 && confirm.current?.rsi === 60) {
+            return { action: "BUY" };
+          }
+        },
       },
-    })).rejects.toThrow("Unknown strategy rule 'missing'.");
+    };
+    const prepared = await prepareStrategy({
+      strategy: { id: "strategy-id", version: "1" },
+    }, implementation);
+
+    expect(await evaluateStrategy(candles, [
+      rsiOutput("30m", [29, 31]),
+      rsiOutput("1h", [60]),
+    ], prepared)).toEqual([{
+      index: 59,
+      timeframe: "30m",
+      strategyId: "strategy-id",
+      strategyVersion: "1",
+      value: { action: "BUY" },
+    }]);
+  });
+
+  test("keeps unclosed timeframe snapshots null and does not evaluate before their close", async () => {
+    const candles = {
+      "1m": bars("1m", [0]),
+      "1h": bars("1h", [0]),
+    };
+    const seen: Array<Candle | null> = [];
+    const prepared = await prepareStrategy({
+      strategy: { id: "strategy-id", version: "1" },
+    }, {
+      onTimeframeClose: {
+        "1m": ({ timeframes }) => {
+          seen.push(timeframes.get("1h")!.candle);
+        },
+        "1h": () => {
+          throw new Error("The future 1h close must not trigger.");
+        },
+      },
+    });
+
+    expect(await evaluateStrategy(candles, [], prepared)).toEqual([]);
+    expect(seen).toEqual([null]);
+  });
+
+  test("rejects invalid handlers, asynchronous handlers, and invalid decision values", async () => {
+    await expect(prepareStrategy({ strategy: { id: "id", version: "1" } }, {
+      onTimeframeClose: {},
+    })).rejects.toThrow("at least one handler");
+    await expect(prepareStrategy({ strategy: { id: "id", version: "1" } }, {
+      onTimeframeClose: { "2w": () => undefined },
+    } as never)).rejects.toThrow("at least one handler");
+    await expect(prepareStrategy({ strategy: { id: "id", version: "1" } }, {
+      onTimeframeClose: { "1m": (async () => ({ action: "BUY" })) as never },
+    })).rejects.toThrow("must be synchronous");
+
+    for (const invalid of [null, false, "BUY", {}, { action: "buy" }, { action: "HOLD", extra: true }]) {
+      const prepared = await prepareStrategy(
+        { strategy: { id: "id", version: "1" } },
+        { onTimeframeClose: { "1m": () => invalid as never } },
+      );
+      await expect(evaluateStrategy({ "1m": bars("1m", [0]) }, [], prepared))
+        .rejects.toThrow("must return undefined or a StrategyDecision");
+    }
+
+    const promisePrepared = await prepareStrategy(
+      { strategy: { id: "id", version: "1" } },
+      { onTimeframeClose: { "1m": () => Promise.resolve({ action: "BUY" }) as never } },
+    );
+    await expect(evaluateStrategy({ "1m": bars("1m", [0]) }, [], promisePrepared))
+      .rejects.toThrow("must not return a promise");
+  });
+
+  test("propagates handler errors and stops later handlers in that step", async () => {
+    const calls: string[] = [];
+    const prepared = await prepareStrategy({ strategy: { id: "id", version: "1" } }, {
+      onTimeframeClose: {
+        "30m": () => {
+          calls.push("30m");
+          throw new Error("handler failed");
+        },
+        "1h": () => {
+          calls.push("1h");
+          return { action: "SELL" };
+        },
+      },
+    });
+    const candles = {
+      "1m": bars("1m", Array.from({ length: 60 }, (_, index) => index * 60_000)),
+      "30m": bars("30m", [0, 30 * 60_000]),
+      "1h": bars("1h", [0]),
+    };
+
+    await expect(evaluateStrategy(candles, [], prepared)).rejects.toThrow("handler failed");
+    expect(calls).toEqual(["30m"]);
+  });
+
+  test("uses the external strategy identity and selected timeframe keys", async () => {
+    const prepared = await prepareStrategy({
+      strategy: { id: "service-strategy-id", version: "9" },
+    }, {
+      onTimeframeClose: {
+        "1h": () => undefined,
+        "30m": () => undefined,
+      },
+    });
+    expect(strategyIdentity(prepared)).toEqual({
+      id: "service-strategy-id",
+      version: "9",
+      onTimeframeClose: ["30m", "1h"],
+    });
+  });
+
+  test("throws when a strategy requests an unavailable indicator", async () => {
+    const prepared = await prepareStrategy({ strategy: { id: "id", version: "1" } }, {
+      onTimeframeClose: {
+        "1m": ({ indicators }) => {
+          indicators.get("MISSING_V1");
+        },
+      },
+    });
+    await expect(evaluateStrategy({ "1m": bars("1m", [0]) }, [], prepared))
+      .rejects.toThrow("not available in the '1m' timeframe");
   });
 });

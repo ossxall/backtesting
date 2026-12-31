@@ -1,16 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { sha256 } from "./canonical.ts";
 import {
-  assertDeclaredIndicatorsMatchSelection,
   BacktestRequestError,
   type HttpFetch,
   parseBacktestRequest,
-  resolveDeclaredIndicatorContracts,
   resolvePublishedIndicatorContracts,
   type BacktestRequest,
 } from "./backtestRequest.ts";
 
 const indicatorId = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
+const strategyId = "b2f12410-ef8b-45c2-b648-796eb4da14a3";
 
 function requestWithIndicators(): BacktestRequest {
   return {
@@ -23,18 +22,40 @@ function requestWithIndicators(): BacktestRequest {
 }
 
 describe("backtest HTTP request validation", () => {
-  test("accepts UUIDs and a source string but rejects indicator parameters", () => {
-    const declaredIndicators = [{ codeId: "RSI_V1", timeframes: ["30m" as const] }];
+  test("accepts selected indicators and a separately versioned strategy source", () => {
     expect(parseBacktestRequest({
       dataset: "sample-market",
       indicators: { "30m": [indicatorId] },
-      strategy: { source: "export const definition = {};", declaredIndicators },
+      strategy: {
+        id: strategyId,
+        version: "3",
+        source: "const onTimeframeClose = {};",
+      },
     })).toEqual({
       dataset: "sample-market",
       indicators: { "30m": [indicatorId] },
-      strategy: { source: "export const definition = {};", declaredIndicators },
+      strategy: {
+        id: strategyId,
+        version: "3",
+        source: "const onTimeframeClose = {};",
+      },
     });
+  });
 
+  test("rejects malformed strategy identity, untrusted extra metadata, and indicator parameters", () => {
+    expect(() => parseBacktestRequest({
+      dataset: "market",
+      strategy: { id: "local-name", version: "1", source: "const onTimeframeClose = {};" },
+    })).toThrow("UUID id");
+    expect(() => parseBacktestRequest({
+      dataset: "market",
+      strategy: {
+        id: strategyId,
+        version: "1",
+        source: "const onTimeframeClose = {};",
+        declaredIndicators: [],
+      },
+    })).toThrow("id, version, and source");
     expect(() => parseBacktestRequest({
       dataset: "sample-market",
       indicators: { "30m": [{ id: indicatorId, parameters: { period: 10 } }] },
@@ -42,16 +63,14 @@ describe("backtest HTTP request validation", () => {
   });
 
   test("rejects path-like dataset IDs, unsupported timeframes, and oversized strategy code", () => {
-    expect(() => parseBacktestRequest({
-      dataset: "../market",
-    })).toThrow("dataset ID");
+    expect(() => parseBacktestRequest({ dataset: "../market" })).toThrow("dataset ID");
     expect(() => parseBacktestRequest({
       dataset: "market",
       indicators: { "2w": [] },
     })).toThrow("Unsupported timeframe");
     expect(() => parseBacktestRequest({
       dataset: "market",
-      strategy: { source: "x".repeat(200_001) },
+      strategy: { id: strategyId, version: "1", source: "x".repeat(200_001) },
     })).toThrow("size limit");
   });
 
@@ -84,40 +103,6 @@ describe("backtest HTTP request validation", () => {
     });
   });
 
-  test("resolves case-insensitive codeIds to their canonical UUID before comparing graph pairs", async () => {
-    const contractTs = "export function run() { return {}; }";
-    const request = parseBacktestRequest({
-      dataset: "sample-market",
-      indicators: { "30m": [indicatorId] },
-      strategy: {
-        source: "source",
-        declaredIndicators: [{ codeId: "rsi_v1", timeframes: ["30m"] }],
-      },
-    });
-    const payload = {
-      id: indicatorId,
-      codeId: "RSI_V1",
-      contractTs,
-      sha256: sha256(contractTs),
-      contractSchemaVersion: 1,
-    };
-    const selected = await resolvePublishedIndicatorContracts(
-      request,
-      "http://127.0.0.1:3003",
-      async () => Response.json(payload),
-    );
-    const declared = await resolveDeclaredIndicatorContracts(
-      request,
-      "http://127.0.0.1:3003",
-      async (input) => {
-        expect(String(input)).toContain("get-indicator-by-code-id/rsi_v1");
-        return Response.json(payload);
-      },
-    );
-    expect(() => assertDeclaredIndicatorsMatchSelection(request, selected, declared)).not.toThrow();
-    expect(declared.get("rsi_v1")?.id).toBe(indicatorId);
-  });
-
   test("rejects an ID mismatch, unsupported schema, and content with a bad digest", async () => {
     const request = requestWithIndicators();
     const responses = [
@@ -132,41 +117,6 @@ describe("backtest HTTP request validation", () => {
         resolvePublishedIndicatorContracts(request, "http://127.0.0.1:3003", fetcher),
       ).rejects.toBeInstanceOf(BacktestRequestError);
     }
-  });
-
-  test("rejects malformed or duplicate declarations and graph mismatches by timeframe", () => {
-    expect(() => parseBacktestRequest({
-      dataset: "market",
-      strategy: { source: "source", declaredIndicators: [{ codeId: "BAD ID", timeframes: ["1m"] }] },
-    })).toThrow("codeId is invalid");
-    expect(() => parseBacktestRequest({
-      dataset: "market",
-      strategy: {
-        source: "source",
-        declaredIndicators: [
-          { codeId: "RSI_V1", timeframes: ["1m"] },
-          { codeId: "rsi_v1", timeframes: ["1h"] },
-        ],
-      },
-    })).toThrow("Duplicate declared codeId");
-
-    const request = parseBacktestRequest({
-      dataset: "market",
-      indicators: { "1h": [indicatorId] },
-      strategy: { source: "source", declaredIndicators: [{ codeId: "RSI_V1", timeframes: ["1m"] }] },
-    });
-    const contract = {
-      id: indicatorId,
-      codeId: "RSI_V1",
-      contractTs: "source",
-      sha256: sha256("source"),
-      contractSchemaVersion: 1,
-    };
-    expect(() => assertDeclaredIndicatorsMatchSelection(
-      request,
-      new Map([[indicatorId, contract]]),
-      new Map([["rsi_v1", contract]]),
-    )).toThrow("including timeframes");
   });
 
   test("fails explicitly when the Indicators Service is missing an ID or unavailable", async () => {

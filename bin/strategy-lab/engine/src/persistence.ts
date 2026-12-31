@@ -6,6 +6,21 @@ import { TIMEFRAMES, type BacktestResult, type Candle, type Timeframe } from "./
 import { canonicalJson } from "./canonical.ts";
 import { ENGINE_VERSION, PERSISTENCE_SCHEMA_VERSION } from "./constants.ts";
 
+const DECISIONS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS decisions (
+  backtest_id TEXT NOT NULL REFERENCES backtests(id) ON DELETE CASCADE,
+  timeframe TEXT NOT NULL CHECK (timeframe IN ('1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w')),
+  base_timeframe TEXT NOT NULL DEFAULT '1m' CHECK (base_timeframe = '1m'),
+  candle_index INTEGER NOT NULL,
+  strategy_id TEXT NOT NULL,
+  strategy_version TEXT NOT NULL,
+  decision_json TEXT NOT NULL,
+  PRIMARY KEY (backtest_id, candle_index, strategy_id, strategy_version, timeframe),
+  FOREIGN KEY (backtest_id, base_timeframe, candle_index)
+    REFERENCES candles(backtest_id, timeframe, candle_index) ON DELETE CASCADE
+);
+`;
+
 const SCHEMA = `
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS backtests (
@@ -55,16 +70,7 @@ CREATE TABLE IF NOT EXISTS indicator_outputs (
   FOREIGN KEY (backtest_id, timeframe, candle_index)
     REFERENCES candles(backtest_id, timeframe, candle_index) ON DELETE CASCADE
 );
-CREATE TABLE IF NOT EXISTS decisions (
-  backtest_id TEXT NOT NULL REFERENCES backtests(id) ON DELETE CASCADE,
-  timeframe TEXT NOT NULL DEFAULT '1m' CHECK (timeframe = '1m'),
-  candle_index INTEGER NOT NULL,
-  rule_id TEXT NOT NULL,
-  decision_json TEXT NOT NULL,
-  PRIMARY KEY (backtest_id, candle_index, rule_id),
-  FOREIGN KEY (backtest_id, timeframe, candle_index)
-    REFERENCES candles(backtest_id, timeframe, candle_index) ON DELETE CASCADE
-);
+${DECISIONS_SCHEMA}
 `;
 
 export function openDatabase(path: string): Database {
@@ -72,6 +78,7 @@ export function openDatabase(path: string): Database {
   const db = new Database(path);
   db.exec(SCHEMA);
   migrateTimeframeConstraints(db);
+  migrateDecisionSchema(db);
   ensureReproducibilityColumns(db);
   return db;
 }
@@ -117,11 +124,50 @@ function migrateTimeframeConstraints(db: Database): void {
           schema_version, visual_json
         FROM __saved_indicators;
         INSERT INTO indicator_outputs SELECT * FROM __saved_indicator_outputs;
-        INSERT INTO decisions SELECT * FROM __saved_decisions;
+        INSERT INTO decisions (
+          backtest_id, timeframe, candle_index, strategy_id, strategy_version, decision_json
+        ) SELECT
+          backtest_id, '1m', candle_index, rule_id, 'legacy', decision_json
+        FROM __saved_decisions;
         DROP TABLE __saved_decisions;
         DROP TABLE __saved_indicator_outputs;
         DROP TABLE __saved_indicators;
         DROP TABLE __saved_candles;
+      `);
+    });
+    migrate();
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
+}
+
+function migrateDecisionSchema(db: Database): void {
+  const columns = db.query("PRAGMA table_info(decisions)").all() as Array<{ name: string }>;
+  const names = new Set(columns.map((column) => column.name));
+  if (["backtest_id", "timeframe", "base_timeframe", "candle_index", "strategy_id", "strategy_version", "decision_json"]
+    .every((name) => names.has(name))) return;
+  if (!names.has("backtest_id") || !names.has("candle_index") || !names.has("decision_json")) {
+    throw new Error("Cannot migrate the persisted decisions table: required legacy columns are missing.");
+  }
+
+  const timeframe = names.has("timeframe") ? "timeframe" : "'1m'";
+  const strategyId = names.has("strategy_id")
+    ? "strategy_id"
+    : names.has("rule_id") ? "rule_id" : "'legacy'";
+  const strategyVersion = names.has("strategy_version") ? "strategy_version" : "'legacy'";
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    const migrate = db.transaction(() => {
+      db.exec("ALTER TABLE decisions RENAME TO __legacy_decisions");
+      db.exec(DECISIONS_SCHEMA);
+      db.exec(`
+        INSERT INTO decisions (
+          backtest_id, timeframe, candle_index, strategy_id, strategy_version, decision_json
+        )
+        SELECT backtest_id, ${timeframe}, candle_index, ${strategyId},
+          ${strategyVersion}, decision_json
+        FROM __legacy_decisions;
+        DROP TABLE __legacy_decisions;
       `);
     });
     migrate();
@@ -248,11 +294,19 @@ export function persistBacktest(path: string, result: BacktestResult): void {
         }
       }
       const insertDecision = db.query(`
-        INSERT OR IGNORE INTO decisions (backtest_id, candle_index, rule_id, decision_json)
-        VALUES (?, ?, ?, ?)
+        INSERT OR IGNORE INTO decisions (
+          backtest_id, timeframe, candle_index, strategy_id, strategy_version, decision_json
+        ) VALUES (?, ?, ?, ?, ?, ?)
       `);
       for (const decision of result.decisions) {
-        insertDecision.run(result.id, decision.index, decision.ruleId, json(decision.value));
+        insertDecision.run(
+          result.id,
+          decision.timeframe,
+          decision.index,
+          decision.strategyId,
+          decision.strategyVersion,
+          json(decision.value),
+        );
       }
     });
     persist();

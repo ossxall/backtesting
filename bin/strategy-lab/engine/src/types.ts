@@ -15,6 +15,8 @@ export const TIMEFRAMES = [
   "1w",
 ] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
+/** Granularity of the only raw dataset currently supported by the engine. */
+export const BASE_TIMEFRAME = "1m" as const;
 
 export const TIMEFRAME_MS: Readonly<Record<Timeframe, number>> = {
   "1m": 60_000,
@@ -71,20 +73,38 @@ export interface IndicatorModule {
   }) => IndicatorResult | Promise<IndicatorResult>;
 }
 
-export interface StrategyRuleDefinition {
+export type StrategyDecision = {
+  action: "BUY" | "SELL" | "HOLD";
+};
+
+export type TimeframeCloseContext = {
+  candle: Candle;
+  indicators: IndicatorSnapshotMap;
+  timeframes: ReadonlyMap<Timeframe, TimeframeSnapshot>;
+  index: number;
+  decisionTime: number;
+};
+
+export type TimeframeCloseHandler = (
+  context: TimeframeCloseContext,
+) => StrategyDecision | undefined | void;
+
+/** Source modules export only this map; strategy identity belongs to the caller. */
+export interface StrategyImplementation {
+  onTimeframeClose: Partial<Record<Timeframe, TimeframeCloseHandler>>;
+}
+
+export interface StrategyIdentity {
   id: string;
   version: string;
-  /**
-   * Timeframes whose candle close triggers this rule.
-   * Rules without an explicit schedule retain the legacy 1m cadence.
-   */
-  evaluateOn?: readonly Timeframe[];
-  run: (input: {
-    index: number;
-    candle: Candle;
-    timeframes: ReadonlyMap<Timeframe, TimeframeSnapshot>;
-    parameters?: unknown;
-  }) => unknown | Promise<unknown>;
+}
+
+export interface PersistedDecision {
+  index: number;
+  timeframe: Timeframe;
+  strategyId: string;
+  strategyVersion: string;
+  value: StrategyDecision;
 }
 
 export interface DeclaredIndicator {
@@ -111,11 +131,7 @@ export interface TimeframeSnapshot {
 export interface BacktestConfig {
   dataset?: string;
   indicators?: Partial<Record<Timeframe, string[]>>;
-  strategy?: {
-    id: string;
-    version: string;
-    parameters?: unknown;
-  };
+  strategy?: StrategyIdentity;
 }
 
 export interface IndicatorOutput {
@@ -139,5 +155,5 @@ export interface BacktestResult {
   config: BacktestConfig;
   candles: Partial<Record<Timeframe, Candle[]>>;
   indicators: IndicatorOutput[];
-  decisions: Array<{ index: number; ruleId: string; value: unknown }>;
+  decisions: PersistedDecision[];
 }

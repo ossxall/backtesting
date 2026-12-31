@@ -1,26 +1,15 @@
-export const definition = {
-  id: "rsi-basic",
-  version: "1.0.0",
-  evaluateOn: ["1m"],
-
-  run({ timeframes }) {
-    const snapshot = timeframes.get("1m");
-    if (!snapshot?.isNewCandle) return;
-
-    const rsi = snapshot.indicators.get("RSI_WITH_EMA_9_V1");
+const onTimeframeClose = {
+  "1m": ({ candle, indicators, timeframes, index, decisionTime }) => {
+    const rsi = indicators.get("RSI_WITH_EMA_9_V1");
     const previous = rsi.previous?.rsi;
     const current = rsi.current?.rsi;
 
-    if (typeof previous !== "number" || typeof current !== "number") {
-      return;
-    }
+    if (typeof previous !== "number" || typeof current !== "number") return;
 
-    // Entrar cuando RSI cruza hacia arriba el nivel de sobreventa.
-    if (previous <= 30 && current > 30) return "BUY";
+    // Signal BUY when RSI crosses up through the oversold level.
+    if (previous <= 30 && current > 30) return { action: "BUY" };
 
-    // Salir cuando RSI cruza hacia abajo el nivel de sobrecompra.
-    if (previous >= 70 && current < 70) return "SELL";
-
-    return;
+    // Signal SELL when RSI crosses down through the overbought level.
+    if (previous >= 70 && current < 70) return { action: "SELL" };
   },
 };

@@ -1,6 +1,6 @@
 import { sha256 } from "./canonical.ts";
-import { isSupportedCodeId, parseDeclaredIndicators } from "./dependencies.ts";
-import { TIMEFRAMES, type DeclaredIndicator, type Timeframe } from "./types.ts";
+import { isSupportedCodeId } from "./dependencies.ts";
+import { TIMEFRAMES, type Timeframe } from "./types.ts";
 
 export const MAX_BACKTEST_REQUEST_BYTES = 256_000;
 export const MAX_STRATEGY_SOURCE_BYTES = 200_000;
@@ -24,8 +24,9 @@ export interface BacktestRequest {
   dataset: string;
   indicators: Partial<Record<Timeframe, string[]>>;
   strategy?: {
+    id: string;
+    version: string;
     source: string;
-    declaredIndicators: DeclaredIndicator[];
   };
 }
 
@@ -91,128 +92,38 @@ export function parseBacktestRequest(value: unknown): BacktestRequest {
   if (value.strategy !== undefined) {
     if (
       !isRecord(value.strategy) ||
-      Object.keys(value.strategy).some((key) => key !== "source" && key !== "declaredIndicators")
+      Object.keys(value.strategy).some((key) => !["id", "version", "source"].includes(key))
     ) {
       throw new BacktestRequestError(
-        "strategy only supports source and declaredIndicators fields.",
+        "strategy only supports id, version, and source fields.",
         400,
       );
     }
     if (
+      typeof value.strategy.id !== "string" ||
+      !UUID_PATTERN.test(value.strategy.id) ||
+      typeof value.strategy.version !== "string" ||
+      value.strategy.version.trim().length === 0 ||
+      value.strategy.version.length > 128 ||
       typeof value.strategy.source !== "string" ||
       value.strategy.source.trim().length === 0
     ) {
-      throw new BacktestRequestError("strategy.source must be a non-empty TypeScript string.", 400);
+      throw new BacktestRequestError(
+        "strategy requires a UUID id, non-empty version, and non-empty TypeScript source.",
+        400,
+      );
     }
     if (new TextEncoder().encode(value.strategy.source).byteLength > MAX_STRATEGY_SOURCE_BYTES) {
       throw new BacktestRequestError("Strategy source exceeds the size limit.", 413);
     }
-    let declaredIndicators: DeclaredIndicator[];
-    try {
-      declaredIndicators = parseDeclaredIndicators(value.strategy.declaredIndicators);
-    } catch (error) {
-      throw new BacktestRequestError(
-        error instanceof Error ? error.message : "strategy.declaredIndicators is invalid.",
-        error instanceof RangeError ? 413 : 400,
-      );
-    }
-    strategy = { source: value.strategy.source, declaredIndicators };
+    strategy = {
+      id: value.strategy.id.toLowerCase(),
+      version: value.strategy.version,
+      source: value.strategy.source,
+    };
   }
 
   return { dataset: value.dataset, indicators, ...(strategy ? { strategy } : {}) };
-}
-
-export async function resolveDeclaredIndicatorContracts(
-  request: BacktestRequest,
-  serviceUrl: string,
-  fetcher: HttpFetch = fetch,
-): Promise<Map<string, PublishedIndicatorContract>> {
-  const dependencies = request.strategy?.declaredIndicators ?? [];
-  const baseUrl = new URL(serviceUrl);
-  if (baseUrl.protocol !== "http:" && baseUrl.protocol !== "https:") {
-    throw new BacktestRequestError("Indicators Service URL must use HTTP or HTTPS.", 500);
-  }
-  const entries = await Promise.all(dependencies.map(async (dependency) => {
-    let response: Response;
-    try {
-      const url = new URL(
-        `/api/indicator-lab/indicators/get-indicator-by-code-id/${encodeURIComponent(dependency.codeId)}`,
-        baseUrl,
-      );
-      response = await fetcher(url, { signal: AbortSignal.timeout(5_000) });
-    } catch {
-      throw new BacktestRequestError(
-        `Indicators Service is unavailable while resolving codeId '${dependency.codeId}'.`,
-        502,
-      );
-    }
-    if (response.status === 404) {
-      throw new BacktestRequestError(
-        `Published indicator codeId '${dependency.codeId}' was not found.`,
-        422,
-      );
-    }
-    if (!response.ok) {
-      throw new BacktestRequestError(
-        `Indicators Service returned HTTP ${response.status} for codeId '${dependency.codeId}'.`,
-        502,
-      );
-    }
-    const contract = await parsePublishedContract(
-      response,
-      `codeId '${dependency.codeId}'`,
-    );
-    if (contract.codeId.toLowerCase() !== dependency.codeId.toLowerCase()) {
-      throw new BacktestRequestError(
-        `Published codeId '${dependency.codeId}' resolved to a different catalog key.`,
-        422,
-      );
-    }
-    return [dependency.codeId.toLowerCase(), contract] as const;
-  }));
-  return new Map(entries);
-}
-
-export function assertDeclaredIndicatorsMatchSelection(
-  request: BacktestRequest,
-  selectedContracts: ReadonlyMap<string, PublishedIndicatorContract>,
-  declaredContracts: ReadonlyMap<string, PublishedIndicatorContract>,
-): void {
-  if (!request.strategy) return;
-  const selectedPairs = new Set(
-    Object.entries(request.indicators).flatMap(([timeframe, ids]) =>
-      ids.map((id) => `${id.toLowerCase()}:${timeframe}`)
-    ),
-  );
-  const declaredPairs = new Set<string>();
-  for (const dependency of request.strategy.declaredIndicators) {
-    const contract = declaredContracts.get(dependency.codeId.toLowerCase());
-    if (!contract) {
-      throw new BacktestRequestError(
-        `Declared codeId '${dependency.codeId}' did not resolve to a catalog indicator.`,
-        422,
-      );
-    }
-    const selected = selectedContracts.get(contract.id.toLowerCase());
-    if (!selected || selected.codeId.toLowerCase() !== contract.codeId.toLowerCase()) {
-      throw new BacktestRequestError(
-        `Declared codeId '${dependency.codeId}' does not match the selected catalog indicator.`,
-        422,
-      );
-    }
-    for (const timeframe of dependency.timeframes) {
-      declaredPairs.add(`${contract.id.toLowerCase()}:${timeframe}`);
-    }
-  }
-  if (
-    selectedPairs.size !== declaredPairs.size ||
-    [...selectedPairs].some((pair) => !declaredPairs.has(pair))
-  ) {
-    throw new BacktestRequestError(
-      "Selected graph indicators and strategy.declaredIndicators must match exactly, including timeframes.",
-      422,
-    );
-  }
 }
 
 export async function resolvePublishedIndicatorContracts(

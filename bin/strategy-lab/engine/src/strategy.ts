@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import {
+  BASE_TIMEFRAME,
   TIMEFRAMES,
   TIMEFRAME_MS,
   type BacktestConfig,
@@ -8,7 +9,8 @@ import {
   type IndicatorSnapshot,
   type IndicatorSnapshotMap,
   type IndicatorOutput,
-  type StrategyRuleDefinition,
+  type PersistedDecision,
+  type StrategyImplementation,
   type Timeframe,
   type TimeframeSnapshot,
 } from "./types.ts";
@@ -21,27 +23,11 @@ const MAX_DECISION_VALUE_BYTES = 16_384;
 const MAX_DECISION_TOTAL_BYTES = 16_000_000;
 const MAX_DECISIONS = 100_000;
 
-interface LoadedRule {
-  definition: StrategyRuleDefinition;
-  evaluateOn: readonly Timeframe[];
-}
-
-export interface PreparedStrategyRule {
-  definition: StrategyRuleDefinition;
-  evaluateOn: readonly Timeframe[];
-  parameters: unknown;
-}
-
-export interface StrategyIdentityEntry {
+export interface PreparedStrategy {
+  implementation: StrategyImplementation | null;
   id: string;
   version: string;
-  parameters: unknown;
-  evaluateOn: readonly Timeframe[];
-}
-
-export interface PreparedStrategy {
-  rule: PreparedStrategyRule | null;
-  identity: readonly StrategyIdentityEntry[];
+  timeframes: readonly Timeframe[];
   sourceHash?: string;
 }
 
@@ -73,9 +59,36 @@ class StrictIndicatorSnapshotMap extends Map<string, IndicatorSnapshot> {
   }
 }
 
-async function loadConfiguredRule(id: string): Promise<LoadedRule> {
+function validateHandlers(value: unknown, label: string): StrategyImplementation {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value) ||
+    (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)
+  ) {
+    throw new TypeError(`${label} must be a plain onTimeframeClose map.`);
+  }
+  const entries = Object.entries(value);
+  if (
+    Reflect.ownKeys(value).length !== entries.length ||
+    entries.length === 0 ||
+    entries.some(([timeframe, handler]) =>
+      !TIMEFRAMES.includes(timeframe as Timeframe) || typeof handler !== "function"
+    )
+  ) {
+    throw new TypeError(`${label} must contain at least one handler for a supported timeframe.`);
+  }
+  for (const [timeframe, handler] of entries) {
+    if (handler.constructor?.name === "AsyncFunction") {
+      throw new TypeError(`The '${timeframe}' timeframe handler must be synchronous.`);
+    }
+  }
+  return { onTimeframeClose: value as StrategyImplementation["onTimeframeClose"] };
+}
+
+async function loadConfiguredStrategy(id: string): Promise<StrategyImplementation> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)) {
-    throw new Error(`Unknown strategy rule '${id}'.`);
+    throw new Error(`Unknown strategy '${id}'.`);
   }
   for (const extension of [".ts", ".js"]) {
     const file = fileURLToPath(new URL(`${id}${extension}`, STRATEGY_ROOT));
@@ -86,91 +99,48 @@ async function loadConfiguredRule(id: string): Promise<LoadedRule> {
       throw error;
     }
 
-    const module = await import(file) as { definition?: StrategyRuleDefinition };
-    const definition = module.definition;
-    if (
-      !definition ||
-      typeof definition.run !== "function" ||
-      typeof definition.id !== "string" ||
-      !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(definition.id) ||
-      typeof definition.version !== "string" ||
-      definition.version.length === 0
-    ) {
-      throw new TypeError(`Strategy rule ${file} has invalid stable metadata.`);
+    const module = await import(file) as Record<string, unknown>;
+    if (Object.keys(module).length !== 1 || !Object.hasOwn(module, "onTimeframeClose")) {
+      throw new TypeError(`Strategy ${file} must export only onTimeframeClose.`);
     }
-    if (definition.id !== id) {
-      throw new Error(`Configured strategy rule '${id}' does not match module id '${definition.id}'.`);
-    }
-
-    const requestedSchedule: unknown = definition.evaluateOn;
-    const evaluateOn = requestedSchedule === undefined ? ["1m"] : requestedSchedule;
-    if (
-      !Array.isArray(evaluateOn) ||
-      evaluateOn.length === 0 ||
-      evaluateOn.some((timeframe) => !TIMEFRAMES.includes(timeframe as Timeframe)) ||
-      new Set(evaluateOn).size !== evaluateOn.length
-    ) {
-      throw new TypeError(
-        `Strategy rule ${file} must declare a non-empty evaluateOn list of unique supported timeframes.`,
-      );
-    }
-    return { definition, evaluateOn: [...evaluateOn] as Timeframe[] };
+    return validateHandlers(module.onTimeframeClose, `Strategy ${file} onTimeframeClose`);
   }
-  throw new Error(`Unknown strategy rule '${id}'.`);
-}
-
-async function selectedRule(
-  config: BacktestConfig,
-  implementation?: StrategyRuleDefinition,
-): Promise<PreparedStrategyRule | null> {
-  const requested = config.strategy;
-  if (requested === undefined) return null;
-  let rule: LoadedRule;
-  if (implementation) {
-    const evaluateOn = implementation.evaluateOn ?? ["1m"];
-    if (
-      !Array.isArray(evaluateOn) ||
-      evaluateOn.length === 0 ||
-      evaluateOn.some((timeframe) => !TIMEFRAMES.includes(timeframe as Timeframe)) ||
-      new Set(evaluateOn).size !== evaluateOn.length
-    ) {
-      throw new TypeError("Injected strategy has an invalid evaluateOn schedule.");
-    }
-    rule = { definition: implementation, evaluateOn: [...evaluateOn] as Timeframe[] };
-  } else {
-    rule = await loadConfiguredRule(requested.id);
-  }
-  if (requested.version !== rule.definition.version) {
-    throw new Error(`Strategy rule '${requested.id}' version mismatch.`);
-  }
-  return {
-    definition: rule.definition,
-    evaluateOn: rule.evaluateOn,
-    parameters: requested.parameters === undefined ? {} : requested.parameters,
-  };
+  throw new Error(`Unknown strategy '${id}'.`);
 }
 
 export async function prepareStrategy(
   config: BacktestConfig,
-  implementation?: StrategyRuleDefinition,
+  implementation?: StrategyImplementation,
   sourceHash?: string,
 ): Promise<PreparedStrategy> {
-  const rule = await selectedRule(config, implementation);
-  const identity = rule === null
-    ? []
-    : [{
-      id: rule.definition.id,
-      version: rule.definition.version,
-      parameters: rule.parameters,
-      evaluateOn: rule.evaluateOn,
-    }];
-  return { rule, identity, ...(sourceHash ? { sourceHash } : {}) };
+  const identity = config.strategy;
+  if (identity === undefined) {
+    return { implementation: null, id: "", version: "", timeframes: [] };
+  }
+  const selected = implementation
+    ? validateHandlers(implementation.onTimeframeClose, "Injected strategy onTimeframeClose")
+    : await loadConfiguredStrategy(identity.id);
+  const timeframes = TIMEFRAMES.filter((timeframe) =>
+    Object.hasOwn(selected.onTimeframeClose, timeframe)
+  );
+  return {
+    implementation: selected,
+    id: identity.id,
+    version: identity.version,
+    timeframes,
+    ...(sourceHash ? { sourceHash } : {}),
+  };
 }
 
 export function strategyIdentity(strategy: PreparedStrategy): unknown {
-  return strategy.sourceHash
-    ? { rules: strategy.identity, sourceHash: strategy.sourceHash }
-    : strategy.identity;
+  return strategy.implementation === null
+    ? []
+    : {
+      id: strategy.id,
+      version: strategy.version,
+      onTimeframeClose: strategy.timeframes,
+      ...(strategy.sourceHash ? { sourceHash: strategy.sourceHash } : {}),
+    };
 }
 
 function indicatorSnapshotsAtIndex(
@@ -263,7 +233,7 @@ interface SnapshotCursorState {
   latestIndex: number;
   observedIndex: number;
   candle: Candle | null;
-  indicators: ReadonlyMap<string, IndicatorSnapshot>;
+  indicators: IndicatorSnapshotMap;
 }
 
 function createSnapshotCursor(
@@ -337,20 +307,54 @@ export async function evaluateStrategy(
   candles: Partial<Record<Timeframe, Candle[]>>,
   indicators: readonly IndicatorOutput[],
   strategy: PreparedStrategy,
-): Promise<Array<{ index: number; ruleId: string; value: unknown }>> {
-  const rule = strategy.rule;
-  if (rule === null) return [];
+): Promise<PersistedDecision[]> {
+  const implementation = strategy.implementation;
+  if (implementation === null) return [];
   const snapshotCursor = createSnapshotCursor(candles, indicators);
-  const decisions: Array<{ index: number; ruleId: string; value: unknown }> = [];
+  const decisions: PersistedDecision[] = [];
   let decisionBytes = 0;
-  for (const candle of candles["1m"] ?? []) {
-    const newlyClosed = snapshotCursor.advance(candle.time + TIMEFRAME_MS["1m"]);
-    if (!rule.evaluateOn.some((timeframe) => newlyClosed.has(timeframe))) continue;
-
+  for (const candle of candles[BASE_TIMEFRAME] ?? []) {
+    const newlyClosed = snapshotCursor.advance(candle.time + TIMEFRAME_MS[BASE_TIMEFRAME]);
+    if (!strategy.timeframes.some((timeframe) => newlyClosed.has(timeframe))) continue;
     const timeframes = snapshotCursor.snapshot(newlyClosed);
-    const { definition, parameters } = rule;
-    const value = await definition.run({ index: candle.index, candle, timeframes, parameters });
-    if (value !== undefined && value !== null && value !== false) {
+    const decisionTime = candle.time + TIMEFRAME_MS[BASE_TIMEFRAME];
+    for (const timeframe of TIMEFRAMES) {
+      if (!newlyClosed.has(timeframe)) continue;
+      const handler = implementation.onTimeframeClose[timeframe];
+      if (typeof handler !== "function") continue;
+      const snapshot = timeframes.get(timeframe)!;
+      if (snapshot.candle === null) {
+        throw new Error(`The '${timeframe}' handler was triggered without a closed candle.`);
+      }
+      const value: unknown = handler({
+        candle: snapshot.candle,
+        indicators: snapshot.indicators,
+        timeframes,
+        index: candle.index,
+        decisionTime,
+      });
+      if (value === undefined) continue;
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        typeof (value as { then?: unknown }).then === "function"
+      ) {
+        void Promise.resolve(value).catch(() => undefined);
+        throw new TypeError(`The '${timeframe}' timeframe handler must not return a promise.`);
+      }
+      if (
+        typeof value !== "object" ||
+        value === null ||
+        Array.isArray(value) ||
+        Object.getPrototypeOf(value) !== Object.prototype ||
+        Reflect.ownKeys(value).length !== 1 ||
+        !Object.hasOwn(value, "action") ||
+        !["BUY", "SELL", "HOLD"].includes((value as { action?: unknown }).action as string)
+      ) {
+        throw new TypeError(
+          `The '${timeframe}' timeframe handler must return undefined or a StrategyDecision with action BUY, SELL, or HOLD.`,
+        );
+      }
       const serialized = canonicalJson(value);
       const serializedBytes = Buffer.byteLength(serialized);
       if (serializedBytes > MAX_DECISION_VALUE_BYTES) {
@@ -362,8 +366,10 @@ export async function evaluateStrategy(
       }
       decisions.push({
         index: candle.index,
-        ruleId: definition.id,
-        value: JSON.parse(serialized) as unknown,
+        timeframe,
+        strategyId: strategy.id,
+        strategyVersion: strategy.version,
+        value: JSON.parse(serialized) as PersistedDecision["value"],
       });
     }
   }

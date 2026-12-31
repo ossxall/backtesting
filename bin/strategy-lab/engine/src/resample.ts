@@ -8,6 +8,13 @@ export function resampleCandles(
 ): Candle[] {
   const durationMs = TIMEFRAME_MS[timeframe];
   const expectedBars = durationMs / TIMEFRAME_MS["1m"];
+  for (let index = 1; index < candles.length; index += 1) {
+    if (candles[index]!.time - candles[index - 1]!.time !== TIMEFRAME_MS["1m"]) {
+      throw new TypeError(
+        `Cannot resample ${timeframe}: dataset gap between candles ${index - 1} and ${index}; expected consecutive one-minute candles.`,
+      );
+    }
+  }
   // Weekly candles start Monday 00:00 UTC. Other windows are aligned to the
   // Unix epoch, which is also UTC midnight for daily intervals.
   const anchorOffset = timeframe === "1w" ? WEEK_ANCHOR_OFFSET_MS : 0;

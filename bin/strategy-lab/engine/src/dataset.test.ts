@@ -25,6 +25,7 @@ describe("input candle validation", () => {
     expect(() => validateCandles([row(60_000), row(0)])).toThrow("chronological");
     expect(() => validateCandles([row(0), row(0)])).toThrow("chronological");
     expect(() => validateCandles([row(1)])).toThrow("align");
+    expect(() => validateCandles([row(0), row(120_000)])).toThrow("consecutive one-minute");
   });
 
   test("rejects null prices and invalid OHLCV", () => {

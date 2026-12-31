@@ -8,6 +8,7 @@ import type { Candle, OhlcvBar } from "./types.ts";
 
 const TIMESTAMP_COLUMNS = ["open_time", "timestamp", "time", "openTime"];
 const PRICE_COLUMNS = ["open", "high", "low", "close", "volume"] as const;
+const MINUTE_MS = 60_000;
 
 function timestampMilliseconds(value: unknown, rowIndex: number): number {
   let timestamp: number;
@@ -60,6 +61,11 @@ export function validateCandles(rows: readonly Record<string, unknown>[]): Candl
     if (time <= previousTime) {
       throw new TypeError(
         `Invalid timestamp at row ${index}: input must be strictly chronological and unique.`,
+      );
+    }
+    if (index > 0 && time - previousTime !== MINUTE_MS) {
+      throw new TypeError(
+        `Dataset gap between rows ${index - 1} and ${index}: expected consecutive one-minute candles.`,
       );
     }
     previousTime = time;

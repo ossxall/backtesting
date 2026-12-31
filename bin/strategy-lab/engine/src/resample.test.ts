@@ -35,21 +35,16 @@ describe("deterministic resampling", () => {
     expect(bars[1]!.close).toBe(61);
   });
 
-  test("drops partial intervals and intervals with a single missing minute", () => {
+  test("drops partial boundary windows but rejects a missing raw minute", () => {
     const missing = minuteCandles(60).filter((candle) => candle.time !== 12 * 60_000);
-    const bars = resampleCandles(missing, "30m");
-    expect(bars).toHaveLength(1);
-    expect(bars[0]!.time).toBe(30 * 60_000);
+    expect(() => resampleCandles(missing, "30m")).toThrow("dataset gap");
     expect(resampleCandles(minuteCandles(59), "1h")).toHaveLength(0);
     expect(resampleCandles(minuteCandles(30, 60_000), "30m")).toHaveLength(0);
   });
 
-  test("does not let a gap invalidate another complete interval", () => {
+  test("rejects a gap even when other resampled intervals are complete", () => {
     const candles = minuteCandles(90).filter((candle) => candle.time !== 45 * 60_000);
-    expect(resampleCandles(candles, "30m").map(({ time }) => time)).toEqual([
-      0,
-      60 * 60_000,
-    ]);
+    expect(() => resampleCandles(candles, "30m")).toThrow("dataset gap");
   });
 
   test("resamples every UI timeframe using complete UTC-aligned candles", () => {
