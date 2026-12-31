@@ -32,7 +32,7 @@ const onTimeframeClose = {
 
     // Último snapshot cerrado de 1h en decisionTime.
     const frame1h = timeframes.get("1h");
-    if (!frame1h?.candle) return;
+    if (!frame1h || frame1h.candle === null) return;
 
     const current1h =
       frame1h.indicators.get("RSI_FINAL_V1").current?.rsi;
@@ -117,12 +117,13 @@ decisiones independientes, aunque compartan el mismo `index`.
 
 Cada handler recibe:
 
-- `candle`: vela recién cerrada del timeframe del handler.
+- `candle`: vela recién cerrada del timeframe del handler; no es `null`.
 - `indicators`: snapshots de indicadores del timeframe del handler; equivale a
   los indicadores de `timeframes.get(<timeframe del handler>)`.
 - `timeframes`: mapa de los últimos snapshots cerrados disponibles para todos
   los timeframes soportados, incluido el timeframe del handler. Antes del primer
-  cierre de un timeframe, su snapshot no tiene vela cerrada.
+  cierre de un timeframe, su snapshot permanece en el mapa con `candle: null`;
+  no se crea una vela artificial.
 - `index`: índice de la vela de `1m` cuyo cierre corresponde a esta evaluación
   y donde se registra la decisión. No es necesariamente igual a `candle.index`.
 - `decisionTime`: instante de evaluación/cierre en milisegundos desde epoch.
