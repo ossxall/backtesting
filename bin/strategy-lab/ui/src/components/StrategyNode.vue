@@ -396,6 +396,7 @@ function removeTimeframe(timeframe: string) {
       <DraggableModal
         v-if="data.blockId === 'strategy'"
         v-model:open="isStrategyEditorOpen"
+        :modal="false"
         title="Strategy code"
         description="Write and manage the code for this strategy."
         panel-class="strategy-code-modal"

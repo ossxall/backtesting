@@ -7,10 +7,12 @@ const props = withDefaults(defineProps<{
   description?: string
   panelClass?: string
   closeLabel?: string
+  modal?: boolean
 }>(), {
   description: '',
   panelClass: '',
   closeLabel: 'Close dialog',
+  modal: true,
 })
 
 const emit = defineEmits<{
@@ -53,7 +55,11 @@ watch(() => props.open, async (isOpen) => {
   await nextTick()
   if (!props.open || !dialog.value || dialog.value.open) return
 
-  dialog.value.showModal()
+  if (props.modal) {
+    dialog.value.showModal()
+  } else {
+    dialog.value.show()
+  }
   dialog.value.querySelector<HTMLElement>('[autofocus]')?.focus()
   window.addEventListener('resize', keepWithinViewport)
 }, { immediate: true, flush: 'post' })
@@ -209,7 +215,7 @@ onBeforeUnmount(() => {
       ref="dialog"
       class="draggable-modal"
       :class="panelClass"
-      aria-modal="true"
+      :aria-modal="modal ? 'true' : undefined"
       :aria-labelledby="titleId"
       :aria-describedby="description ? descriptionId : undefined"
       @close="onClose"
@@ -251,6 +257,7 @@ onBeforeUnmount(() => {
 <style>
 .draggable-modal {
   position: fixed;
+  z-index: 1000;
   top: 50%;
   left: 50%;
   display: flex;
