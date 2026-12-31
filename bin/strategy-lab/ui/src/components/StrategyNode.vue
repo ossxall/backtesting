@@ -181,7 +181,15 @@ function removeTimeframe(timeframe: string) {
                 <span class="indicator-row-icon"><component :is="lucideIcons.activity" :size="13" aria-hidden="true" /></span>
                 <span class="indicator-row-copy">
                   <strong>{{ indicator.title }}</strong>
-                  <small>{{ indicator.codeId }} · {{ indicator.tag }}</small>
+                  <span class="indicator-row-meta">
+                    <small
+                      class="indicator-row-id"
+                      :title="`ID: ${indicator.codeId || indicator.indicatorId}`"
+                    >
+                      ID: {{ indicator.codeId || indicator.indicatorId }}
+                    </small>
+                    <span class="indicator-row-version">{{ indicator.tag }}</span>
+                  </span>
                 </span>
                 <UButton
                   class="indicator-remove nodrag nopan"
@@ -474,7 +482,9 @@ function removeTimeframe(timeframe: string) {
 .indicator-row-icon svg { width: 13px; height: 13px; }
 .indicator-row-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
 .indicator-row-copy strong { overflow: hidden; color: var(--ui-text); font-size: var(--text-chart-legend); font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
-.indicator-row-copy small { color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); letter-spacing: .4px; }
+.indicator-row-meta { display: flex; min-width: 0; align-items: center; gap: 5px; }
+.indicator-row-id { min-width: 0; overflow: hidden; padding: 2px 5px; border: 1px solid var(--ui-border-accented); border-radius: 4px; color: var(--ui-text-dimmed); font-size: var(--text-chart-legend); text-overflow: ellipsis; white-space: nowrap; }
+.indicator-row-version { flex: 0 0 auto; padding: 3px 6px; border: 1px solid var(--ui-border-accented); border-radius: 4px; color: var(--ui-text-toned); font-size: var(--text-chart-legend); white-space: nowrap; }
 .indicator-remove { display: grid; width: 19px; height: 19px; min-height: 19px; flex: 0 0 auto; place-items: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ui-text-dimmed); cursor: pointer; }
 .indicator-remove:hover { background: var(--ui-border-accented); color: var(--ui-text-highlighted); }
 .timeframe-list { display: flex; flex-direction: column; gap: 5px; }
