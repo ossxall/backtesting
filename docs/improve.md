@@ -44,7 +44,9 @@ contrato.
 
 1. **Base de datos**
    - Añadir `code_id TEXT` a `indicator_lab.catalog`, con validación del formato
-     y un índice único insensible a mayúsculas.
+     y un índice único insensible a mayúsculas. Durante la migración la columna
+     puede ser nullable para permitir el backfill; al terminar, debe quedar
+     `NOT NULL`.
    - Asignar `codeId` a los registros existentes durante la migración. Cuando
      sea viable, usar una tabla de mapeo revisada que les dé claves legibles y
      estables. Para los casos que no se puedan mapear con confianza, usar un
@@ -53,12 +55,18 @@ contrato.
      se asignó un valor `legacy_<UUID>`, publicar un nuevo indicador con un
      `codeId` legible para ofrecer una clave legible a estrategias nuevas; no
      renombrar silenciosamente el ID migrado.
+   - Impedir cambios de `code_id` en la base de datos después del backfill
+     (por ejemplo, con un trigger que rechace cambios de valor). La validación
+     de la interfaz o del servicio por sí sola no garantiza la inmutabilidad.
    - Mantener `id` como UUID; no convertirlo ni regenerarlo.
 
 2. **Servicio y API de indicadores**
    - Aceptar `codeId` al publicar y devolver `id` y `codeId` al publicar, listar
      y consultar indicadores.
    - Mantener `GET /get-indicator/{id}` y su búsqueda por UUID.
+   - Exponer una consulta por `codeId` (por ejemplo,
+     `GET /get-indicator-by-code-id/{codeId}`), que resuelva sin distinguir
+     mayúsculas y devuelva también el UUID canónico del registro.
    - Informar conflictos de unicidad de `codeId` con HTTP `409` y el código
      `duplicate_code_id`.
    - Mantener el UUID como identidad técnica en las respuestas y operaciones
@@ -85,6 +93,10 @@ contrato.
    - Validar `codeId` y evitar claves duplicadas dentro de un backtest. La
      unicidad debe coincidir con la regla del catálogo (insensible a
      mayúsculas).
+   - Comparar las dependencias y la selección del grafo como pares
+     `(UUID resuelto, timeframe)`, no como conjuntos planos de UUID. Así se
+     rechaza tanto un indicador ausente o adicional como el mismo indicador
+     seleccionado en un timeframe distinto del declarado.
    - Para estrategias ya publicadas que consultan el snapshot mediante UUID,
      conservar ese UUID como alias de compatibilidad hacia el mismo resultado.
      No retirar los alias hasta que exista una migración explícita de las
@@ -102,19 +114,45 @@ contrato.
      `codeId` y los timeframes requeridos. Por ejemplo:
 
      ```ts
-     indicators: [
-       { codeId: "RSI_WITH_EMA_9_v1", timeframes: ["1m"] },
-     ]
+     export const definition = {
+       // ...
+       indicators: [
+         { codeId: "RSI_WITH_EMA_9_v1", timeframes: ["1m"] },
+       ],
+       // ...
+     };
      ```
+
+   - Como el servicio no debe ejecutar el código de la estrategia para descubrir
+     sus dependencias, la solicitud de backtest transporta la misma lista como
+     manifiesto junto con `strategy.source`:
+
+     ```ts
+     strategy: {
+       source: strategySource,
+       declaredIndicators: [
+         { codeId: "RSI_WITH_EMA_9_v1", timeframes: ["1m"] },
+       ],
+     }
+     ```
+
+     El manifiesto permite resolver dependencias y validar el grafo antes de
+     encolar el backtest. Ya dentro del worker aislado, se debe comprobar que
+     coincide exactamente con `definition.indicators` antes de llamar a
+     `run`; si difiere, se rechaza el job sin ejecutar la estrategia.
 
    - Usar esa declaración como fuente de verdad de las dependencias de la
      estrategia: resolver cada `codeId` al indicador del catálogo y validar
-     antes del backtest que existe y que su contrato de salida es compatible.
-     El UUID sigue siendo la identidad técnica usada por el grafo y el motor.
-   - Validar que el conjunto de UUIDs seleccionados en el grafo corresponde
-     exactamente al conjunto de `codeId` declarado, después de resolver ambos
-     al mismo catálogo. Si no coincide, rechazar la configuración antes de
-     ejecutar; no escoger silenciosamente una de las dos definiciones.
+     antes de encolar que existe y que su contrato de salida es compatible. El
+     UUID sigue siendo la identidad técnica usada por el grafo y el motor.
+   - Resolver en el servicio cada `codeId` del manifiesto al UUID canónico.
+     Comparar exactamente los pares `(UUID, timeframe)` resultantes con los
+     pares seleccionados en el grafo. Si no coinciden, rechazar la
+     configuración antes de encolar; no escoger silenciosamente una de las
+     dos definiciones.
+   - Incluir en el job el `codeId` canónico junto al UUID y contrato resueltos.
+     El worker debe verificar que el manifiesto, los contratos y la selección
+     del grafo son consistentes antes de preparar los indicadores.
    - Preparar los indicadores declarados. El código de `run` puede consultarlos
      directamente por `codeId`:
 
@@ -128,7 +166,7 @@ contrato.
 7. **Pruebas y documentación**
    - Probar formato inválido, colisiones que solo difieren en mayúsculas,
      publicación y consulta por UUID, declaración y validación de dependencias,
-     y acceso al snapshot por `codeId`.
+     consulta por `codeId` y acceso al snapshot por `codeId`.
    - Verificar que las estrategias nuevas usan `codeId` y que las estrategias
      existentes que usan UUID en el snapshot siguen funcionando mediante el
      alias de compatibilidad.
@@ -137,7 +175,10 @@ contrato.
    - Verificar la asignación de `codeId` durante la migración, incluidos los
      valores `legacy_<UUID>` de respaldo, y que el UUID técnico no cambia.
    - Probar que una discrepancia entre los indicadores del grafo y los
-     `codeId` declarados se rechaza antes de ejecutar el backtest.
+     `codeId` o timeframes declarados se rechaza antes de encolar el backtest.
+   - Probar que una discrepancia entre el manifiesto de la solicitud y
+     `definition.indicators` se rechaza en el worker antes de ejecutar `run`.
+   - Probar que la base de datos rechaza cambios posteriores de `code_id`.
 
 ## Criterios de aceptación
 
@@ -146,9 +187,12 @@ contrato.
 - `strategy-lab` selecciona indicadores mediante UUID, mientras que las
   estrategias declaran y consultan los indicadores mediante `codeId`.
 - El backtest rechaza discrepancias entre los UUID seleccionados y las
-  dependencias declaradas, en lugar de resolverlas silenciosamente.
+  dependencias declaradas, incluyendo timeframes, en lugar de resolverlas
+  silenciosamente.
 - El backtest valida las dependencias y contratos declarados antes de ejecutar
   la estrategia.
+- El worker verifica que el manifiesto de dependencias recibido coincide con
+  `definition.indicators` antes de ejecutar la estrategia.
 - Las estrategias existentes que usan UUID como clave del snapshot siguen
   funcionando mediante alias UUID, sin convertirlos en los `codeId` de los
   indicadores ni retirar la compatibilidad sin una migración explícita.
