@@ -360,7 +360,7 @@ function getPrelude(
       ? selected.map((codeId) => JSON.stringify(codeId)).join(" | ")
       : "never";
     lines.push(
-      `type __SLIndicators_${timeframe.replace(/\W/g, "_")} = ReadonlyMap<${keyType}, __SLSnapshot<${keyType}>>;`,
+      `type __SLIndicators_${timeframe.replace(/\W/g, "_")} = Omit<ReadonlyMap<${keyType}, __SLSnapshot<${keyType}>>, "get"> & { get(codeId: ${keyType}): __SLSnapshot<${keyType}> };`,
     );
     lines.push(
       `type __SLTimeframeSnapshot_${timeframe.replace(/\W/g, "_")} = { candle: __SLCandle | null; isNewCandle: boolean; indicators: __SLIndicators_${timeframe.replace(/\W/g, "_")} };`,

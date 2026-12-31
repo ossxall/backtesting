@@ -160,6 +160,36 @@ const onTimeframeClose = { "1m": () => undefined };`),
     expect(nullableOutput.diagnostics.some((diagnostic) => diagnostic.code === "TS2322")).toBe(true);
   });
 
+  test("accepts direct snapshot access for a selected indicator", async () => {
+    const indicatorId = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
+    const contract = {
+      id: indicatorId,
+      codeId: "RSI_FINAL_V1",
+      contractTs: "not read as declarations",
+      sha256: "a".repeat(64),
+      contractSchemaVersion: 1,
+    };
+    const result = await validateStrategySource({
+      timeframes: ["1m"],
+      indicators: { "1m": [indicatorId] },
+      strategy: {
+        source: `const onTimeframeClose = {
+  "1m": ({ indicators }) => {
+    const rsi = indicators.get("RSI_FINAL_V1");
+    const value = rsi.current?.rsi;
+
+    if (typeof value !== "number") return;
+    if (value < 30) return { action: "BUY" };
+    if (value > 70) return { action: "SELL" };
+  }
+};`,
+      },
+    }, new Map([[indicatorId, contract]]));
+
+    expect(result.valid).toBe(true);
+    expect(result.diagnostics).toEqual([]);
+  });
+
   test("bounds large diagnostic responses without changing valid", async () => {
     const imports = Array.from({ length: 130 }, (_, index) =>
       `import "unavailable-${index}";`

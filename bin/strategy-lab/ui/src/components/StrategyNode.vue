@@ -9,6 +9,7 @@ import {
 } from '../blocks'
 import { lucideIcons } from '../icons'
 import { getPublishedIndicators, type PublishedIndicator } from '../services/indicators'
+import { buildStrategyValidationContext } from '../services/strategyValidationContext'
 import { useDatasetsStore } from '../stores/datasets'
 import { useStrategyStore } from '../stores/strategy'
 
@@ -42,22 +43,9 @@ const selectedTimeframes = computed(() => {
   const timeframeNode = strategyStore.nodes.find((node) => node.data.blockId === 'timeframe')
   return timeframeNode?.data.timeframes ?? []
 })
-const validationIndicators = computed(() => Object.fromEntries(
-  selectedTimeframes.value.map((timeframe) => [
-    timeframe,
-    indicators.value
-      .filter((indicator) => indicator.timeframe === timeframe)
-      .map((indicator) => indicator.indicatorId),
-  ]),
-))
-const validationCodeIds = computed(() => Object.fromEntries(
-  selectedTimeframes.value.map((timeframe) => [
-    timeframe,
-    indicators.value
-      .filter((indicator) => indicator.timeframe === timeframe)
-      .map((indicator) => indicator.codeId)
-      .filter((codeId): codeId is string => !!codeId),
-  ]),
+const validationContext = computed(() => buildStrategyValidationContext(
+  strategyStore.nodes.map((node) => node.data),
+  selectedTimeframes.value,
 ))
 const indicatorGroups = computed(() =>
   selectedTimeframes.value.map((timeframe) => ({
@@ -406,8 +394,8 @@ function removeTimeframe(timeframe: string) {
             :open="isStrategyEditorOpen"
             :model-value="strategyCode"
             :timeframes="selectedTimeframes"
-            :indicators="validationIndicators"
-            :code-ids="validationCodeIds"
+            :indicators="validationContext.indicators"
+            :code-ids="validationContext.codeIds"
             @update:model-value="strategyStore.setStrategyCode(id, $event)"
           />
         </div>
