@@ -718,6 +718,7 @@ function errorMessage(error: unknown): string {
 
     <UModal
       v-model:open="isPublishDialogOpen"
+      class="publish-indicator-modal-content"
       title="Publish indicator"
       description="Publish the compiled contract to the ready-to-use indicator catalog."
     >
@@ -734,7 +735,7 @@ function errorMessage(error: unknown): string {
               color="neutral"
               :aria-invalid="publishCodeId.length > 0 && !isPublishCodeIdValid"
             />
-            <template #hint>
+            <template #help>
               Stable and immutable. Use uppercase letters, numbers, and underscores;
               start with a letter and end with a letter or number.
               Functional changes require a new version, such as <code>_V2</code>.
@@ -1089,5 +1090,16 @@ function errorMessage(error: unknown): string {
   .toolbar-save-status {
     display: none;
   }
+}
+</style>
+
+<style>
+.publish-indicator-modal-content {
+  box-sizing: border-box;
+  width: min(42rem, calc(100vw - 2rem)) !important;
+  max-width: min(42rem, calc(100vw - 2rem)) !important;
+  height: min(32rem, calc(100dvh - 2rem)) !important;
+  max-height: calc(100dvh - 2rem) !important;
+  overflow-y: auto;
 }
 </style>
