@@ -123,6 +123,45 @@ pub async fn provision() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     target_connection.execute(schema_grant_sql.as_str()).await?;
 
+    let indicator_schema_exists: bool =
+        sqlx::query_scalar("SELECT to_regnamespace('indicator_lab') IS NOT NULL")
+            .fetch_one(&mut target_connection)
+            .await?;
+    if indicator_schema_exists {
+        let schema_read_grant: String = sqlx::query_scalar(
+            "SELECT format('GRANT USAGE ON SCHEMA %I TO %I', 'indicator_lab', $1)",
+        )
+        .bind(APPLICATION_ROLE)
+        .fetch_one(&mut target_connection)
+        .await?;
+        target_connection
+            .execute(schema_read_grant.as_str())
+            .await?;
+    }
+
+    let indicator_catalog_has_code_id: bool = sqlx::query_scalar(
+        "SELECT to_regclass('indicator_lab.catalog') IS NOT NULL \
+         AND EXISTS ( \
+             SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = 'indicator_lab' \
+               AND table_name = 'catalog' \
+               AND column_name = 'code_id' \
+         )",
+    )
+    .fetch_one(&mut target_connection)
+    .await?;
+    if indicator_catalog_has_code_id {
+        let catalog_read_grant: String = sqlx::query_scalar(
+            "SELECT format('GRANT SELECT (id, code_id) ON TABLE %I.%I TO %I', 'indicator_lab', 'catalog', $1)",
+        )
+        .bind(APPLICATION_ROLE)
+        .fetch_one(&mut target_connection)
+        .await?;
+        target_connection
+            .execute(catalog_read_grant.as_str())
+            .await?;
+    }
+
     let search_path_sql: String = sqlx::query_scalar(
         "SELECT format('ALTER ROLE %I IN DATABASE %I SET search_path TO %I, public', $1, $2, $3)",
     )

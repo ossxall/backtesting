@@ -1,5 +1,6 @@
 export type PublishedIndicator = {
   id: string
+  codeId: string
   name: string
   description: string
   sha256: string
@@ -41,6 +42,7 @@ function isPublishedIndicator(value: unknown): value is PublishedIndicator {
   const indicator = value as Record<string, unknown>
   return (
     typeof indicator.id === 'string' &&
+    typeof indicator.codeId === 'string' &&
     typeof indicator.name === 'string' &&
     typeof indicator.description === 'string' &&
     typeof indicator.sha256 === 'string' &&

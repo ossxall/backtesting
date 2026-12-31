@@ -144,6 +144,20 @@ async fn ensure_indicator_lab_schema(
             .fetch_one(&mut *connection)
             .await?;
     connection.execute(grant_sql.as_str()).await?;
+    let strategy_role_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'strategy_lab_app')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if strategy_role_exists {
+        let strategy_schema_grant: String =
+            sqlx::query_scalar("SELECT format('GRANT USAGE ON SCHEMA %I TO %I', $1, $2)")
+                .bind(SCHEMA_NAME)
+                .bind("strategy_lab_app")
+                .fetch_one(&mut *connection)
+                .await?;
+        connection.execute(strategy_schema_grant.as_str()).await?;
+    }
     Ok(())
 }
 
@@ -335,15 +349,28 @@ async fn merge_legacy_catalog(
     }
 
     let mut transaction = connection.begin().await?;
-    transaction
-        .execute(
-            "INSERT INTO indicator_lab.catalog \
-             (id, name, description, contract_ts, source_sha256, contract_schema_version, created_at) \
-             SELECT id, name, description, contract_ts, source_sha256, contract_schema_version, created_at \
-             FROM indicators.catalog \
-             ON CONFLICT DO NOTHING",
-        )
-        .await?;
+    let target_has_code_id: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = 'indicator_lab' \
+               AND table_name = 'catalog' \
+               AND column_name = 'code_id' \
+         )",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    let insert_sql = if target_has_code_id {
+        "INSERT INTO indicator_lab.catalog \
+         (id, code_id, name, description, contract_ts, source_sha256, contract_schema_version, created_at) \
+         SELECT id, 'legacy_' || id::text, name, description, contract_ts, source_sha256, contract_schema_version, created_at \
+         FROM indicators.catalog ON CONFLICT DO NOTHING"
+    } else {
+        "INSERT INTO indicator_lab.catalog \
+         (id, name, description, contract_ts, source_sha256, contract_schema_version, created_at) \
+         SELECT id, name, description, contract_ts, source_sha256, contract_schema_version, created_at \
+         FROM indicators.catalog ON CONFLICT DO NOTHING"
+    };
+    transaction.execute(insert_sql).await?;
 
     let unresolved_rows: bool = sqlx::query_scalar(
         "SELECT EXISTS ( \
@@ -364,17 +391,24 @@ async fn merge_legacy_catalog(
     )
     .fetch_one(&mut *transaction)
     .await?;
-    let duplicate_catalog_keys: bool = sqlx::query_scalar(
+    let duplicate_code_ids = if target_has_code_id {
+        " UNION ALL SELECT 1 FROM indicator_lab.catalog GROUP BY lower(code_id) HAVING count(*) > 1"
+    } else {
+        ""
+    };
+    let duplicate_query = format!(
         "SELECT EXISTS ( \
              SELECT 1 FROM indicator_lab.catalog \
              GROUP BY lower(btrim(name)) HAVING count(*) > 1 \
              UNION ALL \
              SELECT 1 FROM indicator_lab.catalog \
              GROUP BY source_sha256 HAVING count(*) > 1 \
-         )",
-    )
-    .fetch_one(&mut *transaction)
-    .await?;
+             {duplicate_code_ids} \
+          )"
+    );
+    let duplicate_catalog_keys: bool = sqlx::query_scalar(&duplicate_query)
+        .fetch_one(&mut *transaction)
+        .await?;
     if unresolved_rows || duplicate_catalog_keys {
         transaction.rollback().await?;
         return Err(

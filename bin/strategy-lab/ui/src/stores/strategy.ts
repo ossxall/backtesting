@@ -6,6 +6,7 @@ import {
   requiredBlockIds,
   timeframeOptions,
   type BlockDefinition,
+  type DeclaredIndicator,
   type IndicatorEntry,
   type StrategyData,
 } from '../blocks'
@@ -192,7 +193,7 @@ export const useStrategyStore = defineStore('strategy', () => {
   function addIndicator(
     nodeId: string,
     indicatorId: string,
-    catalogMetadata: Pick<PublishedIndicator, 'name' | 'description' | 'contractSchemaVersion'>,
+    catalogMetadata: Pick<PublishedIndicator, 'codeId' | 'name' | 'description' | 'contractSchemaVersion'>,
     timeframe: string,
   ) {
     const node = nodes.value.find(
@@ -200,10 +201,18 @@ export const useStrategyStore = defineStore('strategy', () => {
     )
     const timeframeNode = nodes.value.find((candidate) => candidate.data.blockId === 'timeframe')
     if (!indicatorId || !node || !timeframeNode?.data.timeframes?.includes(timeframe)) return false
+    if (
+      node.data.indicators?.some(
+        (existing) => existing.indicatorId === indicatorId && existing.timeframe === timeframe,
+      )
+    ) {
+      return false
+    }
 
     const indicator: IndicatorEntry = {
       id: `${nodeId}-indicator-${nextIndicatorId++}`,
       indicatorId,
+      codeId: catalogMetadata.codeId,
       title: catalogMetadata.name,
       subtitle: catalogMetadata.description,
       tag: `v${catalogMetadata.contractSchemaVersion}`,
@@ -250,8 +259,33 @@ export const useStrategyStore = defineStore('strategy', () => {
   }
 
   function toDocument(): StrategyDocument {
+    const indicatorEntries = nodes.value
+      .filter((node) => node.data.blockId === 'indicators')
+      .flatMap((node) => node.data.indicators ?? [])
+      .filter((indicator) => typeof indicator.codeId === 'string')
+    const declarations = new Map<string, DeclaredIndicator>()
+    for (const indicator of indicatorEntries) {
+      const codeId = indicator.codeId!
+      const key = codeId.toLowerCase()
+      const declaration = declarations.get(key) ?? { codeId, timeframes: [] }
+      if (!declaration.timeframes.includes(indicator.timeframe)) {
+        declaration.timeframes.push(indicator.timeframe)
+      }
+      declarations.set(key, declaration)
+    }
+    const declaredIndicators = [...declarations.values()]
+      .map((declaration) => ({
+        ...declaration,
+        timeframes: declaration.timeframes.sort(
+          (left, right) => timeframeOptions.indexOf(left as (typeof timeframeOptions)[number])
+            - timeframeOptions.indexOf(right as (typeof timeframeOptions)[number]),
+        ),
+      }))
+      .sort((left, right) => left.codeId.toLowerCase().localeCompare(right.codeId.toLowerCase()))
+
     return {
       version: 1,
+      declaredIndicators,
       nodes: nodes.value.map((node) => ({
         id: node.id,
         type: 'strategy',

@@ -53,15 +53,19 @@ All catalog endpoints use JSON and are served under
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/indicator-lab/indicators/health` | Check the database connection. |
-| `POST` | `/api/indicator-lab/indicators/publish-indicator` | Validate and publish `{ "name": "...", "description": "...", "contractTs": "..." }`. |
-| `GET` | `/api/indicator-lab/indicators/get-indicators` | List catalog metadata without contract source. |
+| `POST` | `/api/indicator-lab/indicators/publish-indicator` | Validate and publish `{ "codeId": "...", "name": "...", "description": "...", "contractTs": "..." }`. |
+| `GET` | `/api/indicator-lab/indicators/get-indicators` | List catalog metadata, including `id` and `codeId`, without contract source. |
 | `GET` | `/api/indicator-lab/indicators/get-indicator/{id}` | Return one catalog record, including `contractTs`. |
+| `GET` | `/api/indicator-lab/indicators/get-indicator-by-code-id/{codeId}` | Resolve a stable `codeId` case-insensitively and return the canonical UUID and contract. |
 
-Names are trimmed and unique without regard to case. The SHA-256 hash of the
-exact UTF-8 contract source is also unique. Duplicate names or source hashes
-return `409 Conflict`; invalid compiler results return `422 Unprocessable
-Entity`. The request body limit is 2 MB. The service does not update or delete
-published entries.
+`codeId` is a required, immutable 1–120 character ASCII identifier, unique
+without regard to case. Names are trimmed and unique without regard to case.
+The SHA-256 hash of the exact UTF-8 contract source is also unique. Duplicate
+code IDs, names, or source hashes return `409 Conflict`; invalid compiler
+results return `422 Unprocessable Entity`. The request body limit is 2 MB. The
+service does not update or delete published entries. Existing records receive
+deterministic `legacy_<UUID>` keys during migration and keep them permanently;
+publish a new indicator to introduce a readable key.
 
 ## Routing
 

@@ -51,6 +51,67 @@ function bars(timeframe: Timeframe, times: number[]): Candle[] {
 }
 
 describe("causal output availability", () => {
+  test("uses codeId as the snapshot key and retains the UUID compatibility alias", () => {
+    const id = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
+    const output: IndicatorOutput = {
+      id,
+      codeId: "RSI_WITH_EMA_9_v1",
+      version: "1",
+      timeframe: "1m",
+      parameters: {},
+      schemaVersion: 1,
+      outputs: { rsi: { kind: "series", values: [42] } },
+      visual: {},
+    };
+    const snapshot = outputSnapshot(
+      [output],
+      { "1m": bars("1m", [0]) },
+      60_000,
+      new Map(),
+    ).get("1m")!.indicators;
+
+    expect(snapshot.get("RSI_WITH_EMA_9_v1")).toEqual({
+      current: { rsi: 42 },
+      previous: null,
+    });
+    expect(snapshot.get(id)).toBe(snapshot.get("RSI_WITH_EMA_9_v1"));
+  });
+
+  test("rejects codeId duplicates and UUID aliases that would shadow codeIds", () => {
+    const firstId = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
+    const duplicateCodeId: IndicatorOutput[] = [{
+      id: firstId,
+      codeId: "RSI_v1",
+      version: "1",
+      timeframe: "1m",
+      parameters: {},
+      schemaVersion: 1,
+      outputs: {},
+      visual: {},
+    }, {
+      id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
+      codeId: "rsi_V1",
+      version: "1",
+      timeframe: "1m",
+      parameters: {},
+      schemaVersion: 1,
+      outputs: {},
+      visual: {},
+    }];
+    expect(() => outputSnapshot(duplicateCodeId, {}, 0, new Map()))
+      .toThrow("Duplicate indicator codeId");
+
+    const aliasCollision: IndicatorOutput[] = [{
+      ...duplicateCodeId[0]!,
+      codeId: "RSI_v1",
+    }, {
+      ...duplicateCodeId[1]!,
+      codeId: firstId,
+    }];
+    expect(() => outputSnapshot(aliasCollision, {}, 0, new Map()))
+      .toThrow("UUID alias collides with a codeId");
+  });
+
   test("makes only closed candles available and includes exact close times", () => {
     const candles = {
       "1m": bars("1m", [0, 60_000, 120_000]),

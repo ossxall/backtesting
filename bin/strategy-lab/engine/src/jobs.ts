@@ -14,9 +14,13 @@ export type JobInput = {
   version: 1;
   dataset: string;
   indicators: Record<string, string[]>;
-  strategy?: { source: string };
+  strategy?: {
+    source: string;
+    declaredIndicators: Array<{ codeId: string; timeframes: readonly string[] }>;
+  };
   contracts: Array<{
     id: string;
+    codeId: string;
     contractTs: string;
     sha256: string;
     contractSchemaVersion: number;

@@ -48,6 +48,8 @@ export type OhlcvBar = Omit<Candle, "index">;
 export interface IndicatorMetadata {
   id: string;
   version: string;
+  /** Catalog-stable key for published indicators; id remains the technical UUID. */
+  codeId?: string;
   parameters?: unknown;
   outputNullability?: Readonly<Record<string, boolean>>;
   visualAllowsNull?: boolean;
@@ -85,6 +87,11 @@ export interface StrategyRuleDefinition {
   }) => unknown | Promise<unknown>;
 }
 
+export interface DeclaredIndicator {
+  codeId: string;
+  timeframes: readonly Timeframe[];
+}
+
 export interface IndicatorSnapshot {
   current: Record<string, unknown> | null;
   previous: Record<string, unknown> | null;
@@ -108,6 +115,7 @@ export interface BacktestConfig {
 
 export interface IndicatorOutput {
   id: string;
+  codeId?: string;
   version: string;
   contractHash?: string;
   timeframe: Timeframe;

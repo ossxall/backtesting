@@ -244,7 +244,7 @@ describe("discoverDatasets", () => {
         body: JSON.stringify({
           dataset: "market-data",
           indicators: {},
-          strategy: { source: "export const definition = {};" },
+          strategy: { source: "export const definition = {};", declaredIndicators: [] },
         }),
       });
       expect(strategyRequest.status).toBe(503);
@@ -276,6 +276,7 @@ describe("discoverDatasets", () => {
         lookups += 1;
         return Response.json({
           id,
+          codeId: "RSI_v1",
           contractTs,
           sha256: sha256(contractTs),
           contractSchemaVersion: 1,
@@ -300,6 +301,64 @@ describe("discoverDatasets", () => {
       );
       expect(response.status).toBe(503);
       expect(lookups).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("rejects declared codeId/timeframe mismatches before checking the runner or queueing", async () => {
+    const { datasetDir } = await createFixture();
+    await writeFile(join(datasetDir, "market-data.parquet"), "");
+    const id = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
+    const codeId = "RSI_v1";
+    const contractTs = "export function run() { return {}; }";
+    let runnerChecks = 0;
+    const server = createApiServer({
+      port: 0,
+      internalPort: 0,
+      datasetDir,
+      indicatorsServiceUrl: "http://indicators.test",
+      runnerHealthUrl: "http://runner.test/health",
+      fetch: (async (input) => {
+        const url = new URL(String(input));
+        if (url.hostname === "runner.test") {
+          runnerChecks += 1;
+          return Response.json({ ready: true });
+        }
+        return Response.json({
+          id,
+          codeId,
+          contractTs,
+          sha256: sha256(contractTs),
+          contractSchemaVersion: 1,
+        });
+      }) as HttpFetch,
+      publishJob: async () => {
+        throw new Error("A mismatched request must not be queued.");
+      },
+    });
+
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${server.port}/api/strategy-lab/engine/backtests`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            dataset: "market-data",
+            indicators: { "30m": [id] },
+            strategy: {
+              source: "export const definition = {};",
+              declaredIndicators: [{ codeId, timeframes: ["1h"] }],
+            },
+          }),
+        },
+      );
+      expect(response.status).toBe(422);
+      await expect(response.json()).resolves.toMatchObject({
+        error: expect.stringContaining("including timeframes"),
+      });
+      expect(runnerChecks).toBe(0);
     } finally {
       server.stop(true);
     }
@@ -342,7 +401,10 @@ describe("discoverDatasets", () => {
         body: JSON.stringify({
           dataset: "market-data",
           indicators: {},
-          strategy: { source: "export const definition = { id: 'sample', version: '1', run() {} };" },
+          strategy: {
+            source: "export const definition = { id: 'sample', version: '1', indicators: [], run() {} };",
+            declaredIndicators: [],
+          },
         }),
       });
       expect(response.status).toBe(202);
@@ -361,7 +423,10 @@ describe("discoverDatasets", () => {
       });
       expect(claim.status).toBe(200);
       await expect(claim.json()).resolves.toMatchObject({
-        input: { dataset: "market-data", strategy: { source: expect.any(String) } },
+        input: {
+          dataset: "market-data",
+          strategy: { source: expect.any(String), declaredIndicators: [] },
+        },
       });
 
       const malformedGzip = await fetch(`${internalBase}/result`, {
@@ -377,7 +442,7 @@ describe("discoverDatasets", () => {
         id: "c".repeat(64),
         createdAt: "2026-03-01T12:30:00.000Z",
         datasetHash: sha256(""),
-        strategyHash: sha256("export const definition = { id: 'sample', version: '1', run() {} };"),
+        strategyHash: sha256("export const definition = { id: 'sample', version: '1', indicators: [], run() {} };"),
         config: {
           dataset: "market-data",
           indicators: {},

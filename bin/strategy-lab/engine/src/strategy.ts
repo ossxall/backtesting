@@ -13,6 +13,7 @@ import {
 } from "./types.ts";
 import { valueAtIndex } from "./indicators.ts";
 import { canonicalJson } from "./canonical.ts";
+import { CODE_ID_PATTERN } from "./dependencies.ts";
 
 const STRATEGY_ROOT = new URL("../Strategy/", import.meta.url);
 const MAX_DECISION_VALUE_BYTES = 16_384;
@@ -151,15 +152,47 @@ function indicatorSnapshotsAtIndex(
 ): ReadonlyMap<string, IndicatorSnapshot> {
   const result = new Map<string, IndicatorSnapshot>();
   const previousIndex = latestIndex - 1;
-  for (const indicator of indicators) {
-    if (indicator.timeframe !== timeframe) continue;
+  const selected = indicators.filter((indicator) => indicator.timeframe === timeframe);
+  const codeKeys = new Set<string>();
+  const aliasKeys = new Set<string>();
+  const explicitCodeKeys = new Set<string>();
+  for (const indicator of selected) {
+    const codeId = indicator.codeId ?? indicator.id;
+    if (!CODE_ID_PATTERN.test(codeId)) {
+      throw new TypeError(`Indicator '${indicator.id}' has an invalid snapshot key.`);
+    }
+    const normalizedCodeId = codeId.toLowerCase();
+    if (codeKeys.has(normalizedCodeId)) {
+      throw new TypeError(`Duplicate indicator codeId '${codeId}' in ${timeframe} snapshot.`);
+    }
+    codeKeys.add(normalizedCodeId);
+    if (indicator.codeId) explicitCodeKeys.add(normalizedCodeId);
+    const normalizedId = indicator.id.toLowerCase();
+    if (aliasKeys.has(normalizedId)) {
+      throw new TypeError(`Duplicate indicator UUID '${indicator.id}' in ${timeframe} snapshot.`);
+    }
+    aliasKeys.add(normalizedId);
+  }
+  for (const alias of aliasKeys) {
+    if (explicitCodeKeys.has(alias)) {
+      throw new TypeError(
+        `An indicator UUID alias collides with a codeId in the ${timeframe} snapshot.`,
+      );
+    }
+  }
+  for (const indicator of selected) {
+    const codeId = indicator.codeId ?? indicator.id;
     const current = latestIndex < 0
       ? null
       : valueAtIndex(indicator.outputs, latestIndex, candles.length) as Record<string, unknown>;
     const previous = previousIndex < 0
       ? null
       : valueAtIndex(indicator.outputs, previousIndex, candles.length) as Record<string, unknown>;
-    result.set(indicator.id, { current, previous });
+    const snapshot = { current, previous };
+    result.set(codeId, snapshot);
+    if (indicator.codeId && indicator.id.toLowerCase() !== codeId.toLowerCase()) {
+      result.set(indicator.id, snapshot);
+    }
   }
   return result;
 }

@@ -40,6 +40,10 @@ pub fn router(pool: PgPool, compiler_client: Client, compiler_url: String) -> Ro
             "/api/indicator-lab/indicators/get-indicator/{id}",
             get(get_indicator),
         )
+        .route(
+            "/api/indicator-lab/indicators/get-indicator-by-code-id/{code_id}",
+            get(get_indicator_by_code_id),
+        )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .layer(middleware::from_fn(no_store))
         .with_state(AppState {
@@ -70,6 +74,7 @@ async fn health(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
 #[serde(rename_all = "camelCase")]
 struct IndicatorSummary {
     id: Uuid,
+    code_id: String,
     name: String,
     description: String,
     sha256: String,
@@ -81,6 +86,7 @@ struct IndicatorSummary {
 #[serde(rename_all = "camelCase")]
 struct IndicatorRecord {
     id: Uuid,
+    code_id: String,
     name: String,
     description: String,
     sha256: String,
@@ -93,7 +99,7 @@ async fn list_indicators(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<IndicatorSummary>>, ApiError> {
     let indicators = sqlx::query_as::<_, IndicatorSummary>(
-        "SELECT id, name, description, source_sha256 AS sha256, \
+        "SELECT id, code_id, name, description, source_sha256 AS sha256, \
          contract_schema_version, created_at::text AS created_at \
          FROM indicator_lab.catalog ORDER BY created_at DESC, id",
     )
@@ -106,6 +112,7 @@ async fn list_indicators(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PublishIndicator {
+    code_id: String,
     name: String,
     #[serde(default)]
     description: String,
@@ -117,6 +124,7 @@ async fn publish_indicator(
     request: Result<Json<PublishIndicator>, JsonRejection>,
 ) -> Result<(StatusCode, Json<IndicatorSummary>), ApiError> {
     let Json(request) = parse_json(request)?;
+    let code_id = validate_code_id(request.code_id)?;
     let name = validate_name(request.name)?;
     let description = validate_description(request.description)?;
     validate_contract_source(&request.contract_ts)?;
@@ -125,12 +133,13 @@ async fn publish_indicator(
     let sha256 = hash_source(&request.contract_ts);
     let indicator = sqlx::query_as::<_, IndicatorSummary>(
         "INSERT INTO indicator_lab.catalog \
-         (id, name, description, contract_ts, source_sha256, contract_schema_version) \
-         VALUES ($1, $2, $3, $4, $5, $6) \
-         RETURNING id, name, description, source_sha256 AS sha256, \
+         (id, code_id, name, description, contract_ts, source_sha256, contract_schema_version) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         RETURNING id, code_id, name, description, source_sha256 AS sha256, \
          contract_schema_version, created_at::text AS created_at",
     )
     .bind(Uuid::new_v4())
+    .bind(code_id)
     .bind(name)
     .bind(description)
     .bind(request.contract_ts)
@@ -149,11 +158,29 @@ async fn get_indicator(
 ) -> Result<Json<IndicatorRecord>, ApiError> {
     let id = parse_id(&raw_id)?;
     let indicator = sqlx::query_as::<_, IndicatorRecord>(
-        "SELECT id, name, description, source_sha256 AS sha256, \
+        "SELECT id, code_id, name, description, source_sha256 AS sha256, \
          contract_schema_version, contract_ts, created_at::text AS created_at \
          FROM indicator_lab.catalog WHERE id = $1",
     )
     .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(ApiError::not_found)?;
+    Ok(Json(indicator))
+}
+
+async fn get_indicator_by_code_id(
+    State(state): State<AppState>,
+    AxumPath(raw_code_id): AxumPath<String>,
+) -> Result<Json<IndicatorRecord>, ApiError> {
+    validate_code_id(raw_code_id.clone())?;
+    let indicator = sqlx::query_as::<_, IndicatorRecord>(
+        "SELECT id, code_id, name, description, source_sha256 AS sha256, \
+         contract_schema_version, contract_ts, created_at::text AS created_at \
+         FROM indicator_lab.catalog WHERE lower(code_id) = lower($1)",
+    )
+    .bind(raw_code_id)
     .fetch_optional(&state.pool)
     .await
     .map_err(database_error)?
@@ -215,6 +242,26 @@ fn validate_name(name: String) -> Result<String, ApiError> {
     Ok(name)
 }
 
+fn validate_code_id(code_id: String) -> Result<String, ApiError> {
+    let length = code_id.len();
+    if length == 0
+        || length > 120
+        || !code_id.is_ascii()
+        || !code_id
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        || !code_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return Err(ApiError::bad_request(
+            "codeId must contain 1 to 120 ASCII characters, start with a letter or number, and contain only letters, numbers, '.', '_' or '-'.",
+        ));
+    }
+    Ok(code_id)
+}
+
 fn validate_description(description: String) -> Result<String, ApiError> {
     if description.chars().count() > MAX_DESCRIPTION_CHARACTERS {
         return Err(ApiError::bad_request(
@@ -263,6 +310,7 @@ fn database_error(error: sqlx::Error) -> ApiError {
         return match database_error.constraint() {
             Some("indicators_name_unique_ci") => ApiError::duplicate_name(),
             Some("indicators_source_sha256_unique") => ApiError::duplicate_contract(),
+            Some("indicators_code_id_unique_ci") => ApiError::duplicate_code_id(),
             _ => ApiError::conflict("An indicator with these unique fields already exists."),
         };
     }
@@ -347,6 +395,14 @@ impl ApiError {
         }
     }
 
+    fn duplicate_code_id() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "duplicate_code_id",
+            message: "An indicator with this codeId is already published.".to_owned(),
+        }
+    }
+
     fn conflict(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::CONFLICT,
@@ -411,6 +467,19 @@ mod tests {
             "Momentum indicator"
         );
         assert!(validate_description("x".repeat(MAX_DESCRIPTION_CHARACTERS + 1)).is_err());
+    }
+
+    #[test]
+    fn code_ids_are_ascii_and_follow_the_stable_key_format() {
+        assert_eq!(
+            validate_code_id("RSI_WITH_EMA_9_v1".to_owned()).unwrap(),
+            "RSI_WITH_EMA_9_v1"
+        );
+        assert!(validate_code_id("".to_owned()).is_err());
+        assert!(validate_code_id("_private".to_owned()).is_err());
+        assert!(validate_code_id("has space".to_owned()).is_err());
+        assert!(validate_code_id("éclair".to_owned()).is_err());
+        assert!(validate_code_id("a".repeat(121)).is_err());
     }
 
     #[test]

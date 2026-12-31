@@ -40,6 +40,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .run(&pool)
         .await
         .map_err(|error| format!("could not apply indicators database migrations: {error}"))?;
+    grant_strategy_catalog_access(&pool).await?;
 
     if let Err(error) = sqlx::query("DROP SCHEMA IF EXISTS indicators RESTRICT")
         .execute(&pool)
@@ -66,6 +67,24 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 
     eprintln!("[indicators-service] listening at http://{address}");
     axum::serve(listener, api::router(pool, compiler_client, compiler_url)).await?;
+    Ok(())
+}
+
+async fn grant_strategy_catalog_access(
+    pool: &sqlx::PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let strategy_role_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'strategy_lab_app')",
+    )
+    .fetch_one(pool)
+    .await?;
+    if strategy_role_exists {
+        sqlx::query(
+            "GRANT SELECT (id, code_id) ON TABLE indicator_lab.catalog TO strategy_lab_app",
+        )
+        .execute(pool)
+        .await?;
+    }
     Ok(())
 }
 

@@ -9,7 +9,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, types::Json as SqlJson};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::atomic::{AtomicU8, Ordering};
 use uuid::Uuid;
 
 const MAX_REQUEST_BYTES: usize = 1_000_000;
@@ -17,6 +18,7 @@ const MAX_STRATEGY_NAME_CHARACTERS: usize = 120;
 const MAX_NODES: usize = 128;
 const MAX_EDGES: usize = 512;
 const MAX_ID_CHARACTERS: usize = 128;
+static DEPENDENCY_BACKFILL_STATE: AtomicU8 = AtomicU8::new(0);
 
 pub fn router(pool: PgPool) -> Router {
     Router::new()
@@ -77,6 +79,9 @@ struct Strategy {
 async fn list_strategies(
     State(pool): State<PgPool>,
 ) -> Result<Json<Vec<StrategySummary>>, ApiError> {
+    ensure_dependency_backfill(&pool)
+        .await
+        .map_err(database_error)?;
     let strategies = sqlx::query_as::<_, StrategySummary>(
         "SELECT id, name, revision, created_at::text AS created_at, updated_at::text AS updated_at \
          FROM strategy_lab.strategies ORDER BY updated_at DESC, id",
@@ -118,6 +123,9 @@ async fn get_strategy(
     State(pool): State<PgPool>,
     AxumPath(raw_id): AxumPath<String>,
 ) -> Result<Json<Strategy>, ApiError> {
+    ensure_dependency_backfill(&pool)
+        .await
+        .map_err(database_error)?;
     let id = parse_id(&raw_id)?;
     let strategy = sqlx::query_as::<_, Strategy>(
         "SELECT id, name, document, revision, created_at::text AS created_at, updated_at::text AS updated_at \
@@ -230,6 +238,11 @@ fn validate_document(document: Value) -> Result<Value, ApiError> {
             "initialCapital must be a finite, non-negative number.",
         ));
     }
+    if !valid_declared_indicators(&parsed.declared_indicators) {
+        return Err(ApiError::bad_request(
+            "declaredIndicators must contain valid, unique codeId and timeframe declarations.",
+        ));
+    }
 
     let mut node_ids = HashSet::with_capacity(parsed.nodes.len());
     for node in &parsed.nodes {
@@ -248,6 +261,13 @@ fn validate_document(document: Value) -> Result<Value, ApiError> {
                 "A strategy node contains invalid or unsupported data.",
             ));
         }
+    }
+    if graph_declarations(&parsed.nodes).is_some_and(|graph| {
+        normalize_declarations(&graph) != normalize_declarations(&parsed.declared_indicators)
+    }) {
+        return Err(ApiError::bad_request(
+            "declaredIndicators must match the indicator selections in the strategy graph.",
+        ));
     }
 
     let mut edge_ids = HashSet::with_capacity(parsed.edges.len());
@@ -373,13 +393,19 @@ fn valid_strategy_node_data(data: &Map<String, Value>) -> bool {
                     let Some(indicator) = indicator.as_object() else {
                         return true;
                     };
-                    ["id", "indicatorId", "title", "subtitle", "tag", "timeframe"]
+                    ["id", "indicatorId", "title", "tag", "timeframe"]
                         .iter()
                         .any(|field| {
                             indicator
                                 .get(*field)
                                 .and_then(Value::as_str)
                                 .is_none_or(str::is_empty)
+                        })
+                        || indicator.get("subtitle").and_then(Value::as_str).is_none()
+                        || indicator.get("codeId").is_some_and(|code_id| {
+                            code_id
+                                .as_str()
+                                .is_none_or(|code_id| !valid_code_id(code_id))
                         })
                 })
         })
@@ -389,14 +415,424 @@ fn valid_strategy_node_data(data: &Map<String, Value>) -> bool {
     true
 }
 
+fn valid_code_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 120
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn valid_declared_indicators(declarations: &[DeclaredIndicator]) -> bool {
+    if declarations.len() > 8 {
+        return false;
+    }
+    let mut code_ids = HashSet::with_capacity(declarations.len());
+    let mut pair_count = 0;
+    for declaration in declarations {
+        if !valid_code_id(&declaration.code_id)
+            || !code_ids.insert(declaration.code_id.to_ascii_lowercase())
+            || declaration.timeframes.is_empty()
+        {
+            return false;
+        }
+        let mut timeframes = HashSet::with_capacity(declaration.timeframes.len());
+        for timeframe in &declaration.timeframes {
+            if !valid_timeframe(timeframe) || !timeframes.insert(timeframe.as_str()) {
+                return false;
+            }
+        }
+        pair_count += declaration.timeframes.len();
+    }
+    pair_count <= 24
+}
+
+fn valid_timeframe(value: &str) -> bool {
+    matches!(
+        value,
+        "1m" | "3m"
+            | "5m"
+            | "15m"
+            | "30m"
+            | "1h"
+            | "2h"
+            | "4h"
+            | "6h"
+            | "8h"
+            | "12h"
+            | "1d"
+            | "3d"
+            | "1w"
+    )
+}
+
+fn graph_declarations(nodes: &[StrategyNode]) -> Option<Vec<DeclaredIndicator>> {
+    let mut dependencies = BTreeMap::<String, (String, BTreeSet<String>)>::new();
+    let mut has_missing_code_ids = false;
+    for node in nodes {
+        let Some(indicators) = node.data.get("indicators").and_then(Value::as_array) else {
+            continue;
+        };
+        for indicator in indicators {
+            let Some(indicator) = indicator.as_object() else {
+                has_missing_code_ids = true;
+                continue;
+            };
+            let (Some(code_id), Some(timeframe)) = (
+                indicator.get("codeId").and_then(Value::as_str),
+                indicator.get("timeframe").and_then(Value::as_str),
+            ) else {
+                has_missing_code_ids = true;
+                continue;
+            };
+            let entry = dependencies
+                .entry(code_id.to_ascii_lowercase())
+                .or_insert_with(|| (code_id.to_owned(), BTreeSet::new()));
+            entry.1.insert(timeframe.to_owned());
+        }
+    }
+    if has_missing_code_ids {
+        return None;
+    }
+    Some(
+        dependencies
+            .into_values()
+            .map(|(code_id, timeframes)| DeclaredIndicator {
+                code_id,
+                timeframes: timeframes.into_iter().collect(),
+            })
+            .collect(),
+    )
+}
+
+fn normalize_declarations(declarations: &[DeclaredIndicator]) -> BTreeMap<String, Vec<String>> {
+    declarations
+        .iter()
+        .map(|declaration| {
+            let mut timeframes = declaration.timeframes.clone();
+            timeframes.sort();
+            (declaration.code_id.to_ascii_lowercase(), timeframes)
+        })
+        .collect()
+}
+
+pub async fn ensure_dependency_backfill(pool: &PgPool) -> Result<(), sqlx::Error> {
+    loop {
+        match DEPENDENCY_BACKFILL_STATE.load(Ordering::Acquire) {
+            2 => return Ok(()),
+            1 => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            _ if DEPENDENCY_BACKFILL_STATE
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok() =>
+            {
+                break;
+            }
+            _ => continue,
+        }
+    }
+    match backfill_declared_indicators(pool).await {
+        Ok(true) => {
+            DEPENDENCY_BACKFILL_STATE.store(2, Ordering::Release);
+            Ok(())
+        }
+        Ok(false) => {
+            DEPENDENCY_BACKFILL_STATE.store(0, Ordering::Release);
+            Ok(())
+        }
+        Err(error) => {
+            DEPENDENCY_BACKFILL_STATE.store(0, Ordering::Release);
+            Err(error)
+        }
+    }
+}
+
+async fn backfill_declared_indicators(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    let catalog_ready: bool = sqlx::query_scalar(
+        "SELECT to_regclass('indicator_lab.catalog') IS NOT NULL \
+         AND EXISTS ( \
+             SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = 'indicator_lab' \
+               AND table_name = 'catalog' \
+               AND column_name = 'code_id' \
+         )",
+    )
+    .fetch_one(pool)
+    .await?;
+    if !catalog_ready {
+        return Ok(false);
+    }
+
+    let rows = sqlx::query_as::<_, (Uuid, SqlJson<Value>, i32)>(
+        "SELECT id, document, revision FROM strategy_lab.strategies",
+    )
+    .fetch_all(pool)
+    .await?;
+    if rows.is_empty() {
+        return Ok(true);
+    }
+
+    let referenced_ids: Vec<Uuid> = rows
+        .iter()
+        .flat_map(|(_, document, _)| {
+            document
+                .0
+                .get("nodes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .flat_map(|node| {
+                    node.get("data")
+                        .and_then(|data| data.get("indicators"))
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|indicator| {
+                            indicator
+                                .get("indicatorId")
+                                .and_then(Value::as_str)
+                                .and_then(|id| Uuid::parse_str(id).ok())
+                        })
+                })
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let code_rows = if referenced_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT id, code_id FROM indicator_lab.catalog WHERE id = ANY($1)",
+        )
+        .bind(&referenced_ids)
+        .fetch_all(pool)
+        .await?
+    };
+    let code_ids: BTreeMap<Uuid, String> = code_rows.into_iter().collect();
+
+    let mut transaction = pool.begin().await?;
+    let mut updated_count = 0usize;
+    for (id, mut document, revision) in rows {
+        let Some(nodes) = document.0.get_mut("nodes").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let mut dependencies = BTreeMap::<String, (String, BTreeSet<String>)>::new();
+        let mut changed = false;
+        for node in nodes.iter_mut() {
+            let Some(indicators) = node
+                .get_mut("data")
+                .and_then(|data| data.get_mut("indicators"))
+                .and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            for indicator in indicators {
+                let Some(object) = indicator.as_object_mut() else {
+                    continue;
+                };
+                let Some(indicator_id) = object
+                    .get("indicatorId")
+                    .and_then(Value::as_str)
+                    .and_then(|value| Uuid::parse_str(value).ok())
+                else {
+                    continue;
+                };
+                let Some(code_id) = code_ids.get(&indicator_id) else {
+                    continue;
+                };
+                if object.get("codeId").and_then(Value::as_str) != Some(code_id.as_str()) {
+                    object.insert("codeId".to_owned(), Value::String(code_id.clone()));
+                    changed = true;
+                }
+                let Some(timeframe) = object.get("timeframe").and_then(Value::as_str) else {
+                    continue;
+                };
+                let dependency = dependencies
+                    .entry(code_id.to_ascii_lowercase())
+                    .or_insert_with(|| (code_id.clone(), BTreeSet::new()));
+                dependency.1.insert(timeframe.to_owned());
+            }
+        }
+        let declared_indicators: Vec<DeclaredIndicator> = dependencies
+            .into_values()
+            .map(|(code_id, timeframes)| DeclaredIndicator {
+                code_id,
+                timeframes: timeframes.into_iter().collect(),
+            })
+            .collect();
+        for node in nodes.iter_mut() {
+            let Some(data) = node.get_mut("data").and_then(Value::as_object_mut) else {
+                continue;
+            };
+            if data.get("blockId").and_then(Value::as_str) != Some("strategy") {
+                continue;
+            }
+            let Some(source) = data.get("code").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(migrated_source) =
+                inject_dependency_declaration(source, &declared_indicators)
+            {
+                data.insert("code".to_owned(), Value::String(migrated_source));
+                changed = true;
+            }
+        }
+        let declared_value = serde_json::to_value(&declared_indicators)
+            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+        if document.0.get("declaredIndicators") != Some(&declared_value) {
+            document.0["declaredIndicators"] = declared_value;
+            changed = true;
+        }
+        if changed {
+            sqlx::query(
+                "UPDATE strategy_lab.strategies \
+                 SET document = $2, revision = revision + 1, updated_at = clock_timestamp() \
+                 WHERE id = $1 AND revision = $3",
+            )
+            .bind(id)
+            .bind(document)
+            .bind(revision)
+            .execute(&mut *transaction)
+            .await?;
+            updated_count += 1;
+        }
+    }
+    transaction.commit().await?;
+    if updated_count > 0 {
+        eprintln!(
+            "[strategy-lab-strategies] backfilled codeId dependencies for {updated_count} strategy documents"
+        );
+    }
+    Ok(true)
+}
+
+fn inject_dependency_declaration(
+    source: &str,
+    declarations: &[DeclaredIndicator],
+) -> Option<String> {
+    let marker_start = source.find("export const definition")?;
+    let assignment = source[marker_start..].find('=')? + marker_start;
+    let bytes = source.as_bytes();
+    let mut object_start = assignment + 1;
+    while bytes.get(object_start).is_some_and(u8::is_ascii_whitespace) {
+        object_start += 1;
+    }
+    if bytes.get(object_start) != Some(&b'{') {
+        return None;
+    }
+
+    let mut index = object_start + 1;
+    let mut object_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut quote = None;
+    let mut escaped = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(delimiter) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == delimiter {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if object_depth == 0 && paren_depth == 0 && bracket_depth == 0 {
+            let quoted_property = if bytes[index..].starts_with(b"\"indicators\"")
+                || bytes[index..].starts_with(b"'indicators'")
+            {
+                Some(index + 12)
+            } else {
+                None
+            };
+            if let Some(mut after_key) = quoted_property {
+                while bytes.get(after_key).is_some_and(u8::is_ascii_whitespace) {
+                    after_key += 1;
+                }
+                if bytes.get(after_key) == Some(&b':') {
+                    return None;
+                }
+            }
+        }
+        if byte == b'\'' || byte == b'"' || byte == b'`' {
+            quote = Some(byte);
+            index += 1;
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            index += 2;
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            index += 2;
+            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
+                index += 1;
+            }
+            index = (index + 2).min(bytes.len());
+            continue;
+        }
+        if object_depth == 0 && paren_depth == 0 && bracket_depth == 0 && byte == b'i' {
+            let start = index;
+            while bytes
+                .get(index)
+                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'$')
+            {
+                index += 1;
+            }
+            if &bytes[start..index] == b"indicators" {
+                let mut after_key = index;
+                while bytes.get(after_key).is_some_and(u8::is_ascii_whitespace) {
+                    after_key += 1;
+                }
+                if bytes.get(after_key) == Some(&b':') {
+                    return None;
+                }
+            }
+            continue;
+        }
+        match byte {
+            b'{' => object_depth += 1,
+            b'}' if object_depth == 0 => break,
+            b'}' => object_depth -= 1,
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            _ => {}
+        }
+        index += 1;
+    }
+
+    let serialized = serde_json::to_string(declarations).ok()?;
+    let mut migrated = source.to_owned();
+    migrated.insert_str(object_start + 1, &format!("\n  indicators: {serialized},"));
+    Some(migrated)
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StrategyDocument {
     version: u8,
+    #[serde(default)]
+    declared_indicators: Vec<DeclaredIndicator>,
     nodes: Vec<StrategyNode>,
     edges: Vec<StrategyEdge>,
     #[serde(rename = "initialCapital")]
     initial_capital: f64,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeclaredIndicator {
+    code_id: String,
+    timeframes: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -644,6 +1080,101 @@ mod tests {
         let mut document = valid_document();
         document["nodes"][0]["data"]["icon"] = Value::from("unknown-icon");
         assert!(validate_document(document).is_err());
+    }
+
+    #[test]
+    fn declared_indicator_metadata_must_match_graph_code_ids_and_timeframes() {
+        let mut document = valid_document();
+        document["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "indicators",
+                "type": "strategy",
+                "data": {
+                    "blockId": "indicators",
+                    "eyebrow": "INDICATORS",
+                    "title": "Indicators",
+                    "subtitle": "Indicator container",
+                    "icon": "chart",
+                    "tag": "INDICATORS",
+                    "value": "02",
+                    "acceptsInput": true,
+                    "indicators": [{
+                        "id": "entry-1",
+                        "indicatorId": "a2f12410-ef8b-45c2-b648-796eb4da14a3",
+                        "codeId": "RSI_v1",
+                        "title": "RSI",
+                    "subtitle": "Relative strength",
+                        "tag": "v1",
+                        "timeframe": "1m"
+                    }]
+                }
+            }));
+        document["declaredIndicators"] = serde_json::json!([{
+            "codeId": "RSI_v1",
+            "timeframes": ["1m"]
+        }]);
+        assert!(validate_document(document.clone()).is_ok());
+
+        document["declaredIndicators"][0]["timeframes"] = serde_json::json!(["1h"]);
+        assert!(validate_document(document).is_err());
+    }
+
+    #[test]
+    fn indicator_subtitle_may_be_empty() {
+        let mut document = valid_document();
+        document["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "indicators",
+                "type": "strategy",
+                "data": {
+                    "blockId": "indicators",
+                    "eyebrow": "INDICATORS",
+                    "title": "Indicators",
+                    "subtitle": "Indicator container",
+                    "icon": "chart",
+                    "tag": "INDICATORS",
+                    "value": "02",
+                    "acceptsInput": true,
+                    "indicators": [{
+                        "id": "entry-1",
+                        "indicatorId": "a2f12410-ef8b-45c2-b648-796eb4da14a3",
+                        "codeId": "RSI_NORMAL_V1",
+                        "title": "RSI",
+                        "subtitle": "",
+                        "tag": "v1",
+                        "timeframe": "1m"
+                    }]
+                }
+            }));
+        document["declaredIndicators"] = serde_json::json!([{
+            "codeId": "RSI_NORMAL_V1",
+            "timeframes": ["1m"]
+        }]);
+
+        assert!(validate_document(document).is_ok());
+    }
+
+    #[test]
+    fn legacy_strategy_source_gets_an_explicit_dependency_declaration() {
+        let declarations = vec![DeclaredIndicator {
+            code_id: "RSI_v1".to_owned(),
+            timeframes: vec!["1m".to_owned()],
+        }];
+        let source = "export const definition = { id: 'legacy', version: '1', run() {} };";
+        let migrated = inject_dependency_declaration(source, &declarations).unwrap();
+        assert!(migrated.contains(r#"indicators: [{"codeId":"RSI_v1","timeframes":["1m"]}]"#));
+        assert!(inject_dependency_declaration(&migrated, &declarations).is_none());
+        assert!(
+            inject_dependency_declaration(
+                r#"export const definition = { "indicators": [], run() {} };"#,
+                &declarations
+            )
+            .is_none()
+        );
     }
 
     #[test]

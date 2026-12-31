@@ -511,7 +511,11 @@ async function runBacktest() {
       }
       return
     }
-    const config = buildBacktestConfig(strategyStore.nodes.map((node) => node.data))
+    const strategyDocument = strategyStore.toDocument()
+    const config = buildBacktestConfig(
+      strategyStore.nodes.map((node) => node.data),
+      strategyDocument.declaredIndicators ?? [],
+    )
     isBacktestRunning.value = true
     const result = await submitBacktest(config)
     backtestMessage.value = `Backtest ${result.id.slice(0, 12)} completed · ${result.decisions} decisions`

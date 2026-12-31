@@ -1,5 +1,6 @@
 export interface PublishedIndicator {
   id: string
+  codeId: string
   name: string
   description: string
   sha256: string
@@ -19,6 +20,7 @@ export class IndicatorsServiceError extends Error {
 }
 
 export async function publishIndicator(input: {
+  codeId: string
   name: string
   description: string
   contractTs: string
@@ -64,6 +66,7 @@ export async function publishIndicator(input: {
   if (
     !isRecord(payload) ||
     typeof payload.id !== 'string' ||
+    typeof payload.codeId !== 'string' ||
     typeof payload.name !== 'string' ||
     typeof payload.description !== 'string' ||
     typeof payload.sha256 !== 'string' ||
@@ -78,6 +81,7 @@ export async function publishIndicator(input: {
 
   return {
     id: payload.id,
+    codeId: payload.codeId,
     name: payload.name,
     description: payload.description,
     sha256: payload.sha256,

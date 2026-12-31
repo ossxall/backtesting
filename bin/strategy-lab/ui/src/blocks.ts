@@ -12,12 +12,19 @@ export type StrategyData = {
   datasetId?: string
   code?: string
   indicators?: IndicatorEntry[]
+  declaredIndicators?: DeclaredIndicator[]
   timeframes?: string[]
+}
+
+export type DeclaredIndicator = {
+  codeId: string
+  timeframes: string[]
 }
 
 export type IndicatorEntry = {
   id: string
   indicatorId: string
+  codeId?: string
   title: string
   subtitle: string
   tag: string

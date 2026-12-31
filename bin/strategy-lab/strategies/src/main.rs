@@ -38,6 +38,11 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .run(&pool)
         .await
         .map_err(|error| format!("could not apply Strategy Lab database migrations: {error}"))?;
+    api::ensure_dependency_backfill(&pool)
+        .await
+        .map_err(|error| {
+            format!("could not backfill Strategy Lab indicator dependencies: {error}")
+        })?;
 
     let host = env::var("STRATEGY_LAB_STRATEGIES_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
     let port = env::var("STRATEGY_LAB_STRATEGIES_PORT")

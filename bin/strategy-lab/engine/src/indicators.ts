@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { canonicalJson } from "./canonical.ts";
+import { CODE_ID_PATTERN } from "./dependencies.ts";
 import { toOhlcvData } from "./dataset.ts";
 import {
   TIMEFRAMES,
@@ -125,6 +126,12 @@ async function requestedIndicators(
         if (indicator.metadata.id !== id || typeof indicator.metadata.version !== "string") {
           throw new TypeError(`Published indicator '${id}' has invalid stable metadata.`);
         }
+        if (
+          indicator.metadata.codeId !== undefined &&
+          !CODE_ID_PATTERN.test(indicator.metadata.codeId)
+        ) {
+          throw new TypeError(`Published indicator '${id}' has an invalid codeId.`);
+        }
         loaded.set(id, indicator);
       }
       if (!indicator) {
@@ -237,6 +244,7 @@ function canonicalizeOutput(
   if (serialized === undefined) throw new TypeError(`Indicator ${indicator.metadata.id} visual is not JSON serializable.`);
   return {
     id: indicator.metadata.id,
+    ...(indicator.metadata.codeId ? { codeId: indicator.metadata.codeId } : {}),
     version: indicator.metadata.version,
     ...(indicator.contractHash ? { contractHash: indicator.contractHash } : {}),
     timeframe,
@@ -298,8 +306,9 @@ export async function runIndicators(
 }
 
 export function indicatorIdentity(indicators: readonly IndicatorOutput[]): unknown {
-  return indicators.map(({ id, version, timeframe, parameters, schemaVersion, outputs, contractHash }) => ({
+  return indicators.map(({ id, codeId, version, timeframe, parameters, schemaVersion, outputs, contractHash }) => ({
     id,
+    ...(codeId ? { codeId } : {}),
     version,
     ...(contractHash ? { contractHash } : {}),
     timeframe,

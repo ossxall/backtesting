@@ -55,7 +55,7 @@ const filteredCatalog = computed(() => {
   if (!query) return indicatorCatalog.value
 
   return indicatorCatalog.value.filter((indicator) =>
-    `${indicator.name} ${indicator.description}`.toLocaleLowerCase().includes(query),
+    `${indicator.name} ${indicator.codeId} ${indicator.description}`.toLocaleLowerCase().includes(query),
   )
 })
 const datasetMetadata = computed(() => {
@@ -204,7 +204,7 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
                 <span class="indicator-row-icon"><component :is="lucideIcons.activity" :size="13" aria-hidden="true" /></span>
                 <span class="indicator-row-copy">
                   <strong>{{ indicator.title }}</strong>
-                  <small>{{ indicator.tag }}</small>
+                  <small>{{ indicator.codeId }} · {{ indicator.tag }}</small>
                 </span>
                 <UButton
                   class="indicator-remove nodrag nopan"
@@ -288,6 +288,7 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
               >
                 <span class="indicator-catalog-item-copy">
                   <span class="indicator-catalog-item-title">{{ indicator.name }}</span>
+                  <code class="indicator-catalog-item-code">{{ indicator.codeId }}</code>
                   <span class="indicator-catalog-item-description">
                     {{ indicator.description || 'No description provided.' }}
                   </span>

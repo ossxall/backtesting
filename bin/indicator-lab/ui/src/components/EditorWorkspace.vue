@@ -54,6 +54,7 @@ const isDeleteDialogOpen = ref(false)
 const isDiscardChangesDialogOpen = ref(false)
 const isPublishDialogOpen = ref(false)
 const isPublishing = ref(false)
+const publishCodeId = ref('')
 const publishName = ref('')
 const publishDescription = ref('')
 const publishError = ref('')
@@ -92,6 +93,9 @@ const canPublish = computed(
 )
 const isPublishNameValid = computed(
   () => publishName.value.trim().length > 0 && publishName.value.trim().length <= 120,
+)
+const isPublishCodeIdValid = computed(
+  () => /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(publishCodeId.value),
 )
 
 let savedSource: string | null = null
@@ -385,6 +389,7 @@ async function openPublishDialog(): Promise<void> {
   if (!compiled || !canPublish.value) return
 
   publishName.value = selectedScript.value?.name ?? ''
+  publishCodeId.value = ''
   publishDescription.value = ''
   publishError.value = ''
   isPublishDialogOpen.value = true
@@ -392,10 +397,12 @@ async function openPublishDialog(): Promise<void> {
 
 async function submitPublish(): Promise<void> {
   const name = publishName.value.trim()
+  const codeId = publishCodeId.value
   const description = publishDescription.value.trim()
   if (
     isPublishing.value ||
     !canCompile.value ||
+    !isPublishCodeIdValid.value ||
     !name ||
     name.length > 120 ||
     description.length > 2_000
@@ -417,12 +424,13 @@ async function submitPublish(): Promise<void> {
   publishError.value = ''
   try {
     const published = await publishIndicator({
+      codeId,
       name,
       description,
       contractTs: source.value,
     })
     toast.add({
-      title: `Published “${published.name}” to the indicator catalog.`,
+      title: `Published “${published.name}” (${published.codeId}) to the indicator catalog.`,
       color: 'success',
     })
     isPublishDialogOpen.value = false
@@ -430,6 +438,8 @@ async function submitPublish(): Promise<void> {
     if (error instanceof IndicatorsServiceError && error.status === 409) {
       if (error.code === 'duplicate_name') {
         publishError.value = 'An indicator with this name is already published.'
+      } else if (error.code === 'duplicate_code_id') {
+        publishError.value = 'This codeId is already in use. Choose a unique codeId.'
       } else if (error.code === 'duplicate_hash') {
         publishError.value = 'This contract source is already published.'
       } else {
@@ -700,6 +710,22 @@ function errorMessage(error: unknown): string {
     >
       <template #body>
         <div class="script-dialog-body">
+          <UFormField class="w-full" label="Code ID" required>
+            <UInput
+              id="publish-indicator-code-id"
+              v-model="publishCodeId"
+              class="w-full"
+              autofocus
+              maxlength="120"
+              placeholder="For example, RSI_WITH_EMA_9_v1"
+              color="neutral"
+              :aria-invalid="publishCodeId.length > 0 && !isPublishCodeIdValid"
+            />
+            <template #hint>
+              Stable and immutable. Use letters, numbers, '.', '_' or '-'; start with a letter or number.
+              Functional changes require a new version, such as <code>_v2</code>.
+            </template>
+          </UFormField>
           <UFormField class="w-full" label="Indicator name" required>
             <UInput
               id="publish-indicator-name"
@@ -748,6 +774,7 @@ function errorMessage(error: unknown): string {
             :loading="isPublishing || isCompiling"
             :disabled="
               !isPublishNameValid ||
+              !isPublishCodeIdValid ||
               publishDescription.length > 2000 ||
               !canCompile ||
               isPublishing ||

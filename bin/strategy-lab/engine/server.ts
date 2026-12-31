@@ -6,10 +6,12 @@ import { connect, StringCodec, type NatsConnection } from "nats";
 import { BACKTEST_DATABASE_FILE, runBacktest } from "./src/backtest.ts";
 import {
   BacktestRequestError,
+  assertDeclaredIndicatorsMatchSelection,
   type HttpFetch,
   MAX_BACKTEST_REQUEST_BYTES,
   parseBacktestRequest,
   resolvePublishedIndicatorContracts,
+  resolveDeclaredIndicatorContracts,
 } from "./src/backtestRequest.ts";
 import {
   TIMEFRAMES,
@@ -261,6 +263,12 @@ export function createApiServer(options: ApiServerOptions = {}) {
             indicatorsServiceUrl,
             options.fetch ?? fetch,
           );
+          const declaredContracts = await resolveDeclaredIndicatorContracts(
+            backtestRequest,
+            indicatorsServiceUrl,
+            options.fetch ?? fetch,
+          );
+          assertDeclaredIndicatorsMatchSelection(backtestRequest, contracts, declaredContracts);
           if (needsWorker) {
             if (!await isolatedRunnerReady()) {
               throw new BacktestRequestError(
@@ -774,6 +782,7 @@ function validateWorkerResult(
       indicator.version.length > 128 ||
       indicator.schemaVersion !== 1 ||
       !("parameters" in indicator) ||
+      typeof indicator.codeId !== "string" ||
       typeof indicator.contractHash !== "string" ||
       !isRecord(indicator.outputs) ||
       !("visual" in indicator)
@@ -785,8 +794,12 @@ function validateWorkerResult(
       throw new TypeError("Worker artifact contains an unexpected indicator.");
     }
     const contract = input.contracts.find((entry) => entry.id === indicator.id);
-    if (!contract || indicator.contractHash !== contract.sha256) {
-      throw new TypeError("Worker artifact contains an unexpected indicator contract hash.");
+    if (
+      !contract ||
+      indicator.codeId !== contract.codeId ||
+      indicator.contractHash !== contract.sha256
+    ) {
+      throw new TypeError("Worker artifact contains an unexpected indicator identity or contract hash.");
     }
     seenIndicators.add(key);
     for (const [name, output] of Object.entries(indicator.outputs)) {

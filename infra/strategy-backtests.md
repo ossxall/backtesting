@@ -98,6 +98,14 @@ Docker/gVisor runtime, pinned worker, and JetStream are available. Confirm
 readiness before opening the API to users. The engine submits only job IDs to
 JetStream; private job inputs and results use authenticated loopback endpoints.
 
+Strategies declare published indicators in `definition.indicators`, using
+catalog `codeId` values and required timeframes. Strategy Lab sends the same
+declaration as `strategy.declaredIndicators`; the engine resolves each key to
+its canonical UUID and rejects any mismatch with the graph selection before
+queueing. UUIDs remain the graph/catalog identity, while the worker exposes
+published outputs to new strategy code by `codeId` and keeps UUID snapshot
+aliases for migrated strategies.
+
 Monitor:
 
 ```sh

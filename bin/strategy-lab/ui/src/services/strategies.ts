@@ -1,8 +1,9 @@
-import type { IndicatorEntry, StrategyData } from '../blocks'
+import type { DeclaredIndicator, IndicatorEntry, StrategyData } from '../blocks'
 import { lucideIcons } from '../icons'
 
 export type StrategyDocument = {
   version: 1
+  declaredIndicators?: DeclaredIndicator[]
   nodes: Array<{
     id: string
     type: 'strategy'
@@ -163,7 +164,9 @@ function isPersistedStrategy(value: unknown): value is PersistedStrategy {
     ) &&
     typeof document.initialCapital === 'number' &&
     Number.isFinite(document.initialCapital) &&
-    document.initialCapital >= 0
+    document.initialCapital >= 0 &&
+    (document.declaredIndicators === undefined ||
+      (Array.isArray(document.declaredIndicators) && document.declaredIndicators.every(isDeclaredIndicator)))
   )
 }
 
@@ -180,6 +183,8 @@ function isStrategyData(value: unknown): value is StrategyData {
     typeof value.acceptsInput === 'boolean' &&
     (value.datasetId === undefined || typeof value.datasetId === 'string') &&
     (value.code === undefined || typeof value.code === 'string') &&
+    (value.declaredIndicators === undefined ||
+      (Array.isArray(value.declaredIndicators) && value.declaredIndicators.every(isDeclaredIndicator))) &&
     (value.timeframes === undefined ||
       (Array.isArray(value.timeframes) && value.timeframes.every((item) => typeof item === 'string'))) &&
     (value.indicators === undefined ||
@@ -196,10 +201,20 @@ function isIndicatorEntry(value: unknown): value is IndicatorEntry {
     isRecord(value) &&
     typeof value.id === 'string' &&
     typeof value.indicatorId === 'string' &&
+    (value.codeId === undefined || typeof value.codeId === 'string') &&
     typeof value.title === 'string' &&
     typeof value.subtitle === 'string' &&
     typeof value.tag === 'string' &&
     typeof value.timeframe === 'string'
+  )
+}
+
+function isDeclaredIndicator(value: unknown): value is DeclaredIndicator {
+  return (
+    isRecord(value) &&
+    typeof value.codeId === 'string' &&
+    Array.isArray(value.timeframes) &&
+    value.timeframes.every((timeframe) => typeof timeframe === 'string')
   )
 }
 
