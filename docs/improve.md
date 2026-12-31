@@ -79,7 +79,9 @@ diagnósticos estructurados, sin repetir el source:
 ```
 
 Los rangos `start` y `end` permiten resaltar el error en el editor. Los mensajes
-no deben incluir el source completo ni información interna del servidor.
+no deben incluir el source completo ni información interna del servidor. Los
+diagnósticos pueden incluir acciones opcionales de ayuda; un diagnóstico
+informativo no convierte la validación en fallida ni bloquea el backtest.
 
 ### Comprobaciones estáticas
 
@@ -110,6 +112,57 @@ La versión del compilador y los tipos de contrato deben estar fijados y
 compartidos por la validación del editor y la del endpoint de backtest, para
 evitar resultados distintos entre ambos caminos.
 
+### Feedback visual y sugerencias contextuales
+
+El feedback debe integrarse con CodeMirror y complementar los diagnósticos en
+texto, sin interrumpir la escritura:
+
+- En CodeMirror 6, usar `@codemirror/lint` para publicar diagnósticos del engine,
+  subrayados y gutter, y `@codemirror/autocomplete` para completar desde el
+  contexto disponible. La línea fantasma puede implementarse con una extensión
+  propia basada en decoraciones/widgets; estas ayudas no sustituyen al endpoint
+  autoritativo.
+- Mostrar los errores y advertencias en el código con subrayados y marcadores en
+  el gutter; al pasar por el rango o enfocarlo, mostrar el mensaje. Un panel
+  navegable puede listar los diagnósticos y llevar el cursor al rango al
+  seleccionarlos.
+- Distinguir error, advertencia e información con iconos y texto además del
+  color. Una sugerencia informativa no debe parecer un error ni cambiar el
+  resultado de `valid`.
+- Ofrecer autocompletado y ayuda contextual a partir de los timeframes
+  seleccionados y de los `codeId` y tipos de salida de indicadores disponibles
+  para cada timeframe. El editor necesita recibir ese contexto; los tipos deben
+  proceder de los contratos publicados, no de suposiciones locales.
+- Para un timeframe seleccionado sin handler, mostrar una sugerencia discreta
+  aceptable en el propio editor. Por ejemplo, si se seleccionaron `1m` y `30m`
+  pero solo hay handler para `1m`, mostrar junto al cierre de
+  `onTimeframeClose` una línea fantasma tenue:
+
+  ```ts
+    "30m": ({ indicators }) => { … }  + Añadir
+  ```
+
+  La línea es una vista previa, no parte del documento. Al aceptarla con clic o
+  teclado, insertar un handler válido, añadir la coma necesaria, respetar la
+  indentación y el estilo del código, y dejar el cursor dentro del nuevo handler.
+  El esqueleto insertado puede incluir un comentario para que el usuario escriba
+  su lógica. No sugerir `"30m": {}`: el contrato requiere una función handler.
+- Mostrar como máximo una línea fantasma a la vez; tras añadir un handler, se
+  puede ofrecer el siguiente timeframe pendiente. La sugerencia debe ser
+  accesible por teclado y no apropiarse de teclas habituales como `Tab`.
+- Usar el árbol sintáctico para ubicar la inserción, no expresiones regulares.
+  Si el código está incompleto o no se puede determinar de forma segura dónde
+  añadir el handler, no mostrar la línea fantasma. Al aceptar, comprobar que el
+  documento sigue correspondiendo al que originó la sugerencia y aplicar los
+  cambios como una transacción de CodeMirror; no reemplazar el source completo.
+
+La ausencia de un handler para cada timeframe seleccionado no figura actualmente
+como incumplimiento del contrato: basta con que haya al menos un handler y que
+cada handler use un timeframe válido y declarado. Por tanto, “`30m` está
+seleccionado, pero no tiene handler” debe ser informativo y opcional, no bloquear
+el backtest. Si el producto decide exigir cobertura para todos los timeframes,
+esa regla deberá añadirse explícitamente a las comprobaciones y pruebas.
+
 ### Flujo del editor
 
 - Solicitar validación tras aproximadamente 300–500 ms sin cambios.
@@ -119,11 +172,15 @@ evitar resultados distintos entre ambos caminos.
   escritura.
 - Tratar errores de red o timeout como “no se pudo validar”, no como código
   válido.
+- Mantener separado el estado de conexión/validación del estado visual del
+  código; una respuesta atrasada no debe conservar subrayados ni sugerencias para
+  un source anterior.
 - Al ejecutar, enviar el estado actual y volver a validar en el servidor aunque
   la UI mostrara “válido”.
 
 La validación local en el navegador puede añadirse para errores sintácticos
-instantáneos, pero no debe ser la autoridad ni reemplazar al engine.
+instantáneos, autocompletado y ubicación visual de sugerencias, pero no debe ser
+la autoridad ni reemplazar al engine.
 
 ## Seguridad y límites
 
@@ -146,6 +203,13 @@ Por eso:
 - Un timeframe no declarado o inválido se rechaza.
 - Un indicador ausente del timeframe o con `codeId` incorrecto se rechaza.
 - Exports extra, handler asíncrono y decisión con forma inválida se rechazan.
+- Un timeframe seleccionado sin handler produce una sugerencia informativa, no
+  un error, mientras no se exija cobertura completa.
+- La línea fantasma solo aparece cuando su inserción puede ubicarse de forma
+  segura; al aceptarla se obtiene código válido y se conserva el resto del source.
+- La sugerencia se actualiza al cambiar el source o los timeframes seleccionados
+  y no se aplica si quedó obsoleta.
+- Los diagnósticos se pueden recorrer con teclado y no dependen solo del color.
 - El endpoint de validación no ejecuta el source.
 - El endpoint de backtest rechaza source inválido aunque el cliente omita la
   validación previa.
