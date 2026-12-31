@@ -45,10 +45,14 @@ contrato.
 1. **Base de datos**
    - Añadir `code_id TEXT` a `indicator_lab.catalog`, con validación del formato
      y un índice único insensible a mayúsculas.
-   - Asignar a los registros existentes un `codeId` de legado determinista (por
-     ejemplo, `legacy_<UUID>`), en vez de convertir el UUID en su `codeId`
-     permanente. Así se reserva `codeId` para la clave estable que usarán las
-     estrategias nuevas.
+   - Asignar `codeId` a los registros existentes durante la migración. Cuando
+     sea viable, usar una tabla de mapeo revisada que les dé claves legibles y
+     estables. Para los casos que no se puedan mapear con confianza, usar un
+     valor determinista como `legacy_<UUID>`.
+   - Tratar también los `codeId` asignados en la migración como inmutables. Si
+     se asignó un valor `legacy_<UUID>`, publicar un nuevo indicador con un
+     `codeId` legible para ofrecer una clave legible a estrategias nuevas; no
+     renombrar silenciosamente el ID migrado.
    - Mantener `id` como UUID; no convertirlo ni regenerarlo.
 
 2. **Servicio y API de indicadores**
@@ -82,9 +86,11 @@ contrato.
      unicidad debe coincidir con la regla del catálogo (insensible a
      mayúsculas).
    - Para estrategias ya publicadas que consultan el snapshot mediante UUID,
-      conservar temporalmente ese UUID como alias de compatibilidad hacia el
-      mismo resultado. El alias no es otro indicador, no reemplaza el `codeId` y
-      no debe usarse en estrategias nuevas.
+     conservar ese UUID como alias de compatibilidad hacia el mismo resultado.
+     No retirar los alias hasta que exista una migración explícita de las
+     estrategias afectadas; no establecer una fecha arbitraria de retirada.
+     El alias no es otro indicador, no reemplaza el `codeId` y no debe usarse
+     en estrategias nuevas.
    - Un alias UUID nunca debe ocultar un `codeId`; detectar y rechazar cualquier
      colisión al construir el snapshot.
    - Verificar la identidad técnica del indicador resuelto con el UUID del
@@ -93,7 +99,7 @@ contrato.
 
 6. **Dependencias declaradas por la estrategia**
    - Declarar los indicadores que necesita cada estrategia mediante sus
-     `codeId`, opcionalmente asociados a los timeframes requeridos. Por ejemplo:
+     `codeId` y los timeframes requeridos. Por ejemplo:
 
      ```ts
      indicators: [
@@ -101,17 +107,22 @@ contrato.
      ]
      ```
 
-   - Usar esa declaración para validar antes del backtest que cada indicador
-     existe y que su contrato de salida es compatible, y para preparar los
-     indicadores requeridos. El código de `run` puede seguir consultando el
-     snapshot de forma directa:
+   - Usar esa declaración como fuente de verdad de las dependencias de la
+     estrategia: resolver cada `codeId` al indicador del catálogo y validar
+     antes del backtest que existe y que su contrato de salida es compatible.
+     El UUID sigue siendo la identidad técnica usada por el grafo y el motor.
+   - Validar que el conjunto de UUIDs seleccionados en el grafo corresponde
+     exactamente al conjunto de `codeId` declarado, después de resolver ambos
+     al mismo catálogo. Si no coincide, rechazar la configuración antes de
+     ejecutar; no escoger silenciosamente una de las dos definiciones.
+   - Preparar los indicadores declarados. El código de `run` puede consultarlos
+     directamente por `codeId`:
 
      ```ts
      const rsi = snapshot?.indicators.get("RSI_WITH_EMA_9_v1");
      ```
 
-   - Considerar la declaración la fuente de dependencias del backtest; el
-     acceso dinámico desde `run` no debe depender de buscar indicadores por
+   - El acceso dinámico desde `run` no debe depender de buscar indicadores por
      nombre visible ni por UUID.
 
 7. **Pruebas y documentación**
@@ -123,8 +134,10 @@ contrato.
      alias de compatibilidad.
    - Probar que los alias UUID no pueden colisionar ni sobrescribir un
      `codeId`.
-   - Verificar que los registros migrados reciben un `codeId` de legado y que
-     su UUID técnico no cambia.
+   - Verificar la asignación de `codeId` durante la migración, incluidos los
+     valores `legacy_<UUID>` de respaldo, y que el UUID técnico no cambia.
+   - Probar que una discrepancia entre los indicadores del grafo y los
+     `codeId` declarados se rechaza antes de ejecutar el backtest.
 
 ## Criterios de aceptación
 
@@ -132,8 +145,10 @@ contrato.
 - El UUID sigue siendo la identidad técnica del registro y no cambia.
 - `strategy-lab` selecciona indicadores mediante UUID, mientras que las
   estrategias declaran y consultan los indicadores mediante `codeId`.
+- El backtest rechaza discrepancias entre los UUID seleccionados y las
+  dependencias declaradas, en lugar de resolverlas silenciosamente.
 - El backtest valida las dependencias y contratos declarados antes de ejecutar
   la estrategia.
 - Las estrategias existentes que usan UUID como clave del snapshot siguen
-  funcionando durante la compatibilidad heredada, sin convertir esos UUIDs en
-  los `codeId` permanentes de los indicadores.
+  funcionando mediante alias UUID, sin convertirlos en los `codeId` de los
+  indicadores ni retirar la compatibilidad sin una migración explícita.
