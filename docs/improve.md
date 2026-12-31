@@ -147,8 +147,10 @@ timeframe, no a la evaluación previa de 1m.
   selecciona un único handler; si cierran varios timeframes en el mismo paso, se
   ejecuta una vez cada handler coincidente.
 - Los handlers que coincidan en el mismo paso se ejecutan en el orden fijo
-  declarado por `TIMEFRAMES`. Todos reciben los snapshots correspondientes al
-  mismo `decisionTime`.
+  declarado por `TIMEFRAMES`, de forma secuencial, no en paralelo. Todos reciben
+  los snapshots correspondientes al mismo `decisionTime`.
+- Los handlers son síncronos: no pueden ser `async` ni devolver una promesa. El
+  motor consume directamente el valor que retorna cada handler.
 - Cada handler puede producir como máximo una decisión por cierre. Si necesita
   emitir otra señal en un cierre posterior, se evaluará en la siguiente ejecución
   de ese handler.
@@ -158,7 +160,8 @@ timeframe, no a la evaluación previa de 1m.
   Cada decisión persistida también incluye `strategyId` y `strategyVersion`. El
   servicio `/strategies` asocia esos metadatos con los resultados; el motor no
   asigna ni gestiona la identidad de la estrategia.
-- Si un handler lanza un error, el backtest falla y el error se propaga.
+- Si un handler lanza un error, el backtest falla y el error se propaga; los
+  handlers siguientes de ese paso no se ejecutan.
 - La persistencia y el replay deben conservar todas las decisiones simultáneas,
   distinguiendo las que provienen de timeframes distintos aunque coincidan en el
   mismo índice. No deben agruparse únicamente por estrategia.
