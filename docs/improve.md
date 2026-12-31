@@ -41,9 +41,9 @@ En esta forma:
 
 - `outputSchema` es un objeto JSON declarativo, no código ejecutable ni una
   instancia de una biblioteca de validación.
-- `outputSchema` debe declararse inline en el objeto del `return` de `run()`,
-  como `outputSchema: { ... }`; no debe definirse antes en un `const` y
-  devolverse mediante shorthand.
+- El esquema debe ser estable e independiente de los datos de entrada. Puede
+  declararse inline o en una constante: exigir que esté inline no demuestra que
+  su valor sea estático ni que no dependa de los datos.
 - Las claves (`rsi`) identifican outputs públicos y estables.
 - `kind: "series"` declara que los datos son una serie alineada con las velas.
 - `valueType: "number"` limita los elementos a números finitos.
@@ -66,25 +66,28 @@ si el motor no soporta otros tipos de output.
 
 ## Qué ocurre hoy
 
-- `indicator-lab/compiler/core/types.ts` define `outputs` como un record de
+- `bin/indicator-lab/compiler/core/types.ts` define `outputs` como un record de
   series de `(number | null)[]`.
-- `indicator-lab/compiler/core/compiler.ts` exige exactamente las claves
+- `bin/indicator-lab/compiler/core/compiler.ts` exige exactamente las claves
   `schemaVersion`, `outputs` y `visual`; también exige que cada output tenga
   exactamente `kind` y `values`. Por tanto, añadir `outputSchema` al resultado
   actualmente falla la validación.
 - El compilador verifica que las series tengan una entrada por cada barra y que
   los valores sean números finitos o `null`.
-- El motor de Strategy Lab (`engine/src/indicators.ts`) extrae y persiste
-  `outputs` y `visual`; `valueAtIndex()` transforma las series en snapshots por
-  vela. El esquema no debe entrar en ese recorrido ni en las filas de outputs.
-- El validador de estrategias (`engine/src/strategyValidationWorker.ts`) conoce
-  qué `codeId` están seleccionados, pero tipa los outputs como
+- El motor de Strategy Lab (`bin/strategy-lab/engine/src/indicators.ts`) extrae
+  y persiste `outputs` y `visual`; `valueAtIndex()` transforma las series en
+  snapshots por vela. El esquema no debe entrar en ese recorrido ni en las filas
+  de outputs.
+- El validador de estrategias
+  (`bin/strategy-lab/engine/src/strategyValidationWorker.ts`) conoce qué `codeId`
+  están seleccionados, pero tipa los outputs como
   `Record<string, number | null>`. Por eso no detecta una clave mal escrita.
   Recibe identidad, hash y versión del contrato, no el contrato ejecutable ni
   su esquema de outputs.
-- La publicación (`indicator-lab/indicators/src/api.rs`) compila el contrato,
-  pero hoy solo guarda el source, su hash y `contractSchemaVersion`; no guarda
-  el resultado compilado ni un esquema de outputs.
+- La publicación (`bin/indicator-lab/indicators/src/api.rs`) compila el contrato,
+  pero hoy solo comprueba el indicador `ok` de la respuesta del compilador y
+  descarta el resultado compilado. Guarda el source, su hash y
+  `contractSchemaVersion`; no guarda un esquema de outputs.
 
 También hay varios campos llamados `schemaVersion` con significados distintos:
 la versión del resultado del contrato, la del documento visual y la de los
@@ -112,9 +115,15 @@ ejecución del contrato:
 El esquema es parte de la interfaz pública del indicador y debe ser estable.
 Aunque esté dentro del objeto retornado por `run()`, no debe depender del precio,
 del timeframe ni de la longitud de los datos. El compilador puede extraerlo al
-publicar; el motor debe comparar el esquema retornado en ejecución con el
-esquema publicado y rechazar divergencias. No se debe inferir `nullable: false`
-porque un ejemplo de prueba no haya producido `null`.
+publicar, pero una sola ejecución de referencia no demuestra esa independencia:
+el compilador actual ejecuta `run()` con 1.000 velas OHLCV sintéticas. Para
+garantizarla, la implementación debe validar que el esquema sea un valor JSON
+estático (mediante análisis estático u otro mecanismo equivalente); que aparezca
+inline en el `return` no basta. La publicación debe persistir el esquema
+validado que devuelve el compilador, y el motor debe comparar el esquema
+retornado en ejecución con el esquema publicado y rechazar divergencias. No se
+debe inferir `nullable: false` porque un ejemplo de prueba no haya producido
+`null`.
 
 ## Cómo llega a los tipos de Strategy Lab
 
@@ -122,7 +131,9 @@ Al publicar, el servicio debería persistir el esquema validado por el compilado
 junto con la identidad del contrato y su hash de source. En las respuestas de
 consulta y de backtest se entregaría ese metadato validado; no se debe pedir al
 validador de estrategias que importe, ejecute o analice el source del indicador.
-Esto conserva el aislamiento que ya aplica el validador.
+El servicio debe consumir el esquema devuelto por el compilador y no aceptar un
+esquema proporcionado por el cliente como metadata arbitraria. Esto conserva el
+aislamiento que ya aplica el validador.
 
 El validador podría generar tipos específicos por indicador, por ejemplo:
 
