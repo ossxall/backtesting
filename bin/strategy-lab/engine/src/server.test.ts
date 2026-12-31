@@ -157,7 +157,7 @@ describe("discoverDatasets", () => {
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ dataset: "market-data", indicators: {} }),
+          body: JSON.stringify({ dataset: "market-data", timeframes: ["1m"], indicators: { "1m": [] } }),
         },
       );
       expect(response.status).toBe(200);
@@ -166,7 +166,10 @@ describe("discoverDatasets", () => {
         decisions: 0,
       });
       expect(receivedPath).toBe(join(datasetDir, "market-data.parquet"));
-      expect(receivedConfig).toEqual({ dataset: "market-data", indicators: {} });
+      expect(receivedConfig).toEqual({
+        dataset: "market-data",
+        indicators: { "1m": [] },
+      });
     } finally {
       server.stop(true);
     }
@@ -234,7 +237,7 @@ describe("discoverDatasets", () => {
       const unknownDataset = await fetch(base, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ dataset: "other", indicators: {} }),
+        body: JSON.stringify({ dataset: "other", timeframes: ["1m"], indicators: { "1m": [] } }),
       });
       expect(unknownDataset.status).toBe(422);
 
@@ -243,11 +246,12 @@ describe("discoverDatasets", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           dataset: "market-data",
-          indicators: {},
+          timeframes: ["1m"],
+          indicators: { "1m": [] },
           strategy: {
             id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
             version: "1",
-            source: "const onTimeframeClose = {};",
+            source: "const onTimeframeClose = { '1m': () => undefined };",
           },
         }),
       });
@@ -299,6 +303,7 @@ describe("discoverDatasets", () => {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             dataset: "market-data",
+            timeframes: ["30m", "1h"],
             indicators: { "30m": [id], "1h": [id] },
           }),
         },
@@ -310,7 +315,7 @@ describe("discoverDatasets", () => {
     }
   });
 
-  test("strategy code does not declare indicator dependencies", async () => {
+  test("strategy validation rejects indicator codeIds that are unavailable in the handler timeframe", async () => {
     const { datasetDir } = await createFixture();
     await writeFile(join(datasetDir, "market-data.parquet"), "");
     const id = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
@@ -347,7 +352,8 @@ describe("discoverDatasets", () => {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             dataset: "market-data",
-            indicators: { "30m": [id] },
+            timeframes: ["30m", "1h"],
+            indicators: { "30m": [id], "1h": [] },
             strategy: {
               id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
               version: "1",
@@ -356,11 +362,216 @@ describe("discoverDatasets", () => {
           }),
         },
       );
-      expect(response.status).toBe(503);
+      expect(response.status).toBe(422);
       await expect(response.json()).resolves.toMatchObject({
-        error: expect.stringContaining("runner"),
+        valid: false,
+        diagnostics: expect.arrayContaining([
+          expect.objectContaining({ code: "TS2345" }),
+        ]),
       });
-      expect(runnerChecks).toBe(1);
+      expect(runnerChecks).toBe(0);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("serves static validation without a dataset and never executes the strategy source", async () => {
+    const { datasetDir } = await createFixture();
+    const server = createApiServer({ port: 0, internalPort: 0, datasetDir });
+    const marker = "__strategyValidationSourceExecuted";
+    (globalThis as Record<string, unknown>)[marker] = false;
+    try {
+      const source = `const onTimeframeClose = {
+  "1m": () => { throw new Error("handler should not run"); },
+};
+`;
+      const response = await fetch(
+        `http://127.0.0.1:${server.port}/api/strategy-lab/engine/strategies/validate`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            timeframes: ["1m"],
+            indicators: { "1m": [] },
+            strategy: { source },
+          }),
+        },
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ valid: true, diagnostics: [] });
+      expect((globalThis as Record<string, unknown>)[marker]).toBe(false);
+    } finally {
+      delete (globalThis as Record<string, unknown>)[marker];
+      server.stop(true);
+    }
+  });
+
+  test("returns structured diagnostics for invalid source and caps error details", async () => {
+    const { datasetDir } = await createFixture();
+    const server = createApiServer({ port: 0, internalPort: 0, datasetDir });
+    const source = `const onTimeframeClose = { "4h": ({ candle }) => candle.close() };`;
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${server.port}/api/strategy-lab/engine/strategies/validate`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            timeframes: ["1m"],
+            indicators: { "1m": [] },
+            strategy: { source },
+          }),
+        },
+      );
+      expect(response.status).toBe(200);
+      const payload = await response.json() as {
+        valid: boolean;
+        diagnostics: Array<{ code: string; start: number; end: number }>;
+      };
+      expect(payload.valid).toBe(false);
+      expect(payload.diagnostics).toContainEqual(expect.objectContaining({
+        code: "STRATEGY_HANDLER_TIMEFRAME_NOT_DECLARED",
+        start: source.indexOf('"4h"'),
+        end: source.indexOf('"4h"') + 4,
+      }));
+      expect(payload.diagnostics.every((diagnostic) =>
+        diagnostic.start >= 0 && diagnostic.end <= source.length
+      )).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("reports validation service failures as unavailable without leaking source", async () => {
+    const { datasetDir } = await createFixture();
+    const id = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
+    const server = createApiServer({
+      port: 0,
+      internalPort: 0,
+      datasetDir,
+      indicatorsServiceUrl: "http://indicators.test",
+      fetch: async () => { throw new Error("private upstream details"); },
+    });
+    const source = "private strategy source";
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${server.port}/api/strategy-lab/engine/strategies/validate`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            timeframes: ["1m"],
+            indicators: { "1m": [id] },
+            strategy: { source },
+          }),
+        },
+      );
+      expect(response.status).toBe(503);
+      const payload = await response.json() as Record<string, unknown>;
+      expect(payload).toEqual({
+        code: "VALIDATION_UNAVAILABLE",
+        message: "Strategy validation is unavailable.",
+      });
+      expect(JSON.stringify(payload)).not.toContain(source);
+      expect(JSON.stringify(payload)).not.toContain("private upstream");
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("rejects invalid strategies before checking the runner or queueing a job", async () => {
+    const { datasetDir } = await createFixture();
+    await writeFile(join(datasetDir, "market-data.parquet"), "");
+    let runnerChecks = 0;
+    let published = false;
+    const server = createApiServer({
+      port: 0,
+      internalPort: 0,
+      datasetDir,
+      runnerHealthUrl: "http://runner.test/health",
+      fetch: async () => {
+        runnerChecks += 1;
+        return Response.json({ ready: true });
+      },
+      publishJob: async () => { published = true; },
+    });
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${server.port}/api/strategy-lab/engine/backtests`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            dataset: "market-data",
+            timeframes: ["1m"],
+            indicators: { "1m": [] },
+            strategy: {
+              id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
+              version: "1",
+              source: `const onTimeframeClose = { "1m": () => 1 };`,
+            },
+          }),
+        },
+      );
+      expect(response.status).toBe(422);
+      await expect(response.json()).resolves.toMatchObject({
+        valid: false,
+        diagnostics: expect.arrayContaining([
+          expect.objectContaining({ severity: "error" }),
+        ]),
+      });
+      expect(runnerChecks).toBe(0);
+      expect(published).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("does not check the runner or queue a job when published contracts cannot be resolved", async () => {
+    const { datasetDir } = await createFixture();
+    await writeFile(join(datasetDir, "market-data.parquet"), "");
+    const id = "a2f12410-ef8b-45c2-b648-796eb4da14a3";
+    const requestedUrls: string[] = [];
+    let published = false;
+    const server = createApiServer({
+      port: 0,
+      internalPort: 0,
+      datasetDir,
+      indicatorsServiceUrl: "http://indicators.test",
+      runnerHealthUrl: "http://runner.test/health",
+      fetch: async (input) => {
+        requestedUrls.push(String(input));
+        throw new Error("private upstream details");
+      },
+      publishJob: async () => { published = true; },
+    });
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${server.port}/api/strategy-lab/engine/backtests`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            dataset: "market-data",
+            timeframes: ["1m"],
+            indicators: { "1m": [id] },
+            strategy: {
+              id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
+              version: "1",
+              source: `const onTimeframeClose = { "1m": () => undefined };`,
+            },
+          }),
+        },
+      );
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toEqual({
+        code: "VALIDATION_UNAVAILABLE",
+        message: "Strategy validation is unavailable.",
+      });
+      expect(requestedUrls).toEqual([
+        "http://indicators.test/api/indicator-lab/indicators/get-indicator/a2f12410-ef8b-45c2-b648-796eb4da14a3",
+      ]);
+      expect(published).toBe(false);
     } finally {
       server.stop(true);
     }
@@ -402,7 +613,8 @@ describe("discoverDatasets", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           dataset: "market-data",
-          indicators: {},
+          timeframes: ["1m"],
+          indicators: { "1m": [] },
           strategy: {
             id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
             version: "1",
@@ -452,7 +664,7 @@ describe("discoverDatasets", () => {
         strategyHash: sha256("const onTimeframeClose = { '1m': () => undefined };"),
         config: {
           dataset: "market-data",
-          indicators: {},
+          indicators: { "1m": [] },
           strategy: {
             id: "b2f12410-ef8b-45c2-b648-796eb4da14a3",
             version: "1",
@@ -512,7 +724,11 @@ describe("discoverDatasets", () => {
       const invalidTimeframe = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ dataset: "market", indicators: { "2w": [] } }),
+        body: JSON.stringify({
+          dataset: "market",
+          timeframes: ["2w"],
+          indicators: { "2w": [] },
+        }),
       });
       expect(invalidTimeframe.status).toBe(400);
 

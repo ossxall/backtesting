@@ -112,6 +112,23 @@ function parseSummary(payload: unknown): BacktestSummary {
 }
 
 function apiError(payload: unknown, status: number): Error {
+  if (
+    isRecord(payload) &&
+    payload.valid === false &&
+    Array.isArray(payload.diagnostics)
+  ) {
+    const firstError = payload.diagnostics.find((diagnostic) =>
+      isRecord(diagnostic) &&
+      diagnostic.severity === 'error' &&
+      typeof diagnostic.message === 'string'
+    )
+    if (isRecord(firstError) && typeof firstError.message === 'string') {
+      return new Error(firstError.message)
+    }
+  }
+  if (isRecord(payload) && typeof payload.message === 'string') {
+    return new Error(payload.message)
+  }
   const message = isRecord(payload) && typeof payload.error === 'string'
     ? payload.error
     : `The backtest engine returned HTTP ${status}.`

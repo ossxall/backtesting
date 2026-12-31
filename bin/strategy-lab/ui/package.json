@@ -12,7 +12,9 @@
     "test": "node --test tests/*.test.ts"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lint": "^6.9.8",
     "@codemirror/view": "^6.44.5",
     "@lezer/highlight": "^1.2.5",
     "@lucide/vue": "^1.96.0",

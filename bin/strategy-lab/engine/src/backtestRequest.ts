@@ -22,6 +22,7 @@ export class BacktestRequestError extends Error {
 
 export interface BacktestRequest {
   dataset: string;
+  timeframes: Timeframe[];
   indicators: Partial<Record<Timeframe, string[]>>;
   strategy?: {
     id: string;
@@ -47,7 +48,9 @@ export function parseBacktestRequest(value: unknown): BacktestRequest {
   if (!isRecord(value)) {
     throw new BacktestRequestError("Request body must be a JSON object.", 400);
   }
-  if (Object.keys(value).some((key) => !["dataset", "indicators", "strategy"].includes(key))) {
+  if (Object.keys(value).some((key) =>
+    !["dataset", "timeframes", "indicators", "strategy"].includes(key)
+  )) {
     throw new BacktestRequestError("Request contains an unsupported field.", 400);
   }
 
@@ -58,6 +61,22 @@ export function parseBacktestRequest(value: unknown): BacktestRequest {
     throw new BacktestRequestError("dataset must be a dataset ID, not a path.", 400);
   }
 
+  if (!Array.isArray(value.timeframes) || value.timeframes.length === 0) {
+    throw new BacktestRequestError(
+      "timeframes must contain at least one supported timeframe.",
+      400,
+    );
+  }
+  if (value.timeframes.some((timeframe) =>
+    typeof timeframe !== "string" || !TIMEFRAMES.includes(timeframe as Timeframe)
+  )) {
+    throw new BacktestRequestError("Unsupported timeframe in timeframes.", 400);
+  }
+  if (new Set(value.timeframes).size !== value.timeframes.length) {
+    throw new BacktestRequestError("timeframes must not contain duplicates.", 400);
+  }
+
+  const timeframes = value.timeframes as Timeframe[];
   const indicators: Partial<Record<Timeframe, string[]>> = {};
   if (value.indicators !== undefined) {
     if (!isRecord(value.indicators)) {
@@ -79,6 +98,15 @@ export function parseBacktestRequest(value: unknown): BacktestRequest {
       }
       indicators[timeframe as Timeframe] = normalizedIds;
     }
+  }
+  if (
+    Object.keys(indicators).length !== timeframes.length ||
+    timeframes.some((timeframe) => !Object.hasOwn(indicators, timeframe))
+  ) {
+    throw new BacktestRequestError(
+      "indicators must contain exactly one entry for each declared timeframe.",
+      400,
+    );
   }
   const selectedIds = Object.values(indicators).flat();
   if (selectedIds.length > 24 || new Set(selectedIds.map((id) => id.toLowerCase())).size > 8) {
@@ -123,11 +151,98 @@ export function parseBacktestRequest(value: unknown): BacktestRequest {
     };
   }
 
-  return { dataset: value.dataset, indicators, ...(strategy ? { strategy } : {}) };
+  return { dataset: value.dataset, timeframes, indicators, ...(strategy ? { strategy } : {}) };
+}
+
+export interface StrategyValidationRequest {
+  timeframes: Timeframe[];
+  indicators: Partial<Record<Timeframe, string[]>>;
+  strategy: { source: string };
+}
+
+export function parseStrategyValidationRequest(value: unknown): StrategyValidationRequest {
+  if (!isRecord(value)) {
+    throw new BacktestRequestError("Request body must be a JSON object.", 400);
+  }
+  if (Object.keys(value).some((key) => !["timeframes", "indicators", "strategy"].includes(key))) {
+    throw new BacktestRequestError("Request contains an unsupported field.", 400);
+  }
+
+  const timeframes = value.timeframes;
+  if (!Array.isArray(timeframes) || timeframes.length === 0) {
+    throw new BacktestRequestError(
+      "timeframes must contain at least one supported timeframe.",
+      400,
+    );
+  }
+  if (timeframes.some((timeframe) =>
+    typeof timeframe !== "string" || !TIMEFRAMES.includes(timeframe as Timeframe)
+  )) {
+    throw new BacktestRequestError("Unsupported timeframe in timeframes.", 400);
+  }
+  if (new Set(timeframes).size !== timeframes.length) {
+    throw new BacktestRequestError("timeframes must not contain duplicates.", 400);
+  }
+
+  if (!isRecord(value.indicators)) {
+    throw new BacktestRequestError("indicators must be an object keyed by timeframe.", 400);
+  }
+  const indicators: Partial<Record<Timeframe, string[]>> = {};
+  for (const [timeframe, ids] of Object.entries(value.indicators)) {
+    if (!TIMEFRAMES.includes(timeframe as Timeframe)) {
+      throw new BacktestRequestError(`Unsupported timeframe '${timeframe}'.`, 400);
+    }
+    if (!Array.isArray(ids) || !ids.every((id) =>
+      typeof id === "string" && UUID_PATTERN.test(id)
+    )) {
+      throw new BacktestRequestError(
+        `indicators.${timeframe} must contain UUID strings only.`,
+        400,
+      );
+    }
+    const normalizedIds = ids.map((id) => id.toLowerCase());
+    if (new Set(normalizedIds).size !== normalizedIds.length) {
+      throw new BacktestRequestError(`Duplicate indicator ID in ${timeframe}.`, 400);
+    }
+    indicators[timeframe as Timeframe] = normalizedIds;
+  }
+  if (
+    Object.keys(indicators).length !== timeframes.length ||
+    timeframes.some((timeframe) => !Object.hasOwn(indicators, timeframe))
+  ) {
+    throw new BacktestRequestError(
+      "indicators must contain exactly one entry for each declared timeframe.",
+      400,
+    );
+  }
+  const selectedIds = Object.values(indicators).flat();
+  if (selectedIds.length > 24 || new Set(selectedIds).size > 8) {
+    throw new BacktestRequestError(
+      "A validation request may select at most 24 indicator/timeframe pairs and 8 unique published indicators.",
+      413,
+    );
+  }
+  if (
+    !isRecord(value.strategy) ||
+    Object.keys(value.strategy).some((key) => key !== "source") ||
+    typeof value.strategy.source !== "string" ||
+    value.strategy.source.trim().length === 0
+  ) {
+    throw new BacktestRequestError("strategy.source must be non-empty TypeScript source.", 400);
+  }
+  if (new TextEncoder().encode(value.strategy.source).byteLength > MAX_STRATEGY_SOURCE_BYTES) {
+    throw new BacktestRequestError("Strategy source exceeds the size limit.", 413);
+  }
+
+  return {
+    timeframes: [...timeframes] as Timeframe[],
+    indicators,
+    strategy: { source: value.strategy.source },
+  };
 }
 
 export async function resolvePublishedIndicatorContracts(
-  request: BacktestRequest,
+  request: Pick<BacktestRequest, "indicators">,
   serviceUrl: string,
   fetcher: HttpFetch = fetch,
 ): Promise<Map<string, PublishedIndicatorContract>> {

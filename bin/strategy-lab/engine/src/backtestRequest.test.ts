@@ -4,6 +4,7 @@ import {
   BacktestRequestError,
   type HttpFetch,
   parseBacktestRequest,
+  parseStrategyValidationRequest,
   resolvePublishedIndicatorContracts,
   type BacktestRequest,
 } from "./backtestRequest.ts";
@@ -14,6 +15,7 @@ const strategyId = "b2f12410-ef8b-45c2-b648-796eb4da14a3";
 function requestWithIndicators(): BacktestRequest {
   return {
     dataset: "sample-market",
+    timeframes: ["30m", "1h"],
     indicators: {
       "30m": [indicatorId],
       "1h": [indicatorId],
@@ -22,9 +24,37 @@ function requestWithIndicators(): BacktestRequest {
 }
 
 describe("backtest HTTP request validation", () => {
+  test("requires one exact indicator declaration per unique timeframe for validation", () => {
+    expect(parseStrategyValidationRequest({
+      timeframes: ["1m", "15m"],
+      indicators: { "1m": [], "15m": [indicatorId] },
+      strategy: { source: "const onTimeframeClose = { '1m': () => undefined };" },
+    })).toEqual({
+      timeframes: ["1m", "15m"],
+      indicators: { "1m": [], "15m": [indicatorId] },
+      strategy: { source: "const onTimeframeClose = { '1m': () => undefined };" },
+    });
+    expect(() => parseStrategyValidationRequest({
+      timeframes: ["1m", "1m"],
+      indicators: { "1m": [] },
+      strategy: { source: "const onTimeframeClose = {};" },
+    })).toThrow("duplicates");
+    expect(() => parseStrategyValidationRequest({
+      timeframes: ["1m", "15m"],
+      indicators: { "1m": [] },
+      strategy: { source: "const onTimeframeClose = {};" },
+    })).toThrow("exactly one entry");
+    expect(() => parseStrategyValidationRequest({
+      timeframes: ["1m"],
+      indicators: { "1m": [indicatorId, indicatorId] },
+      strategy: { source: "const onTimeframeClose = {};" },
+    })).toThrow("Duplicate indicator ID");
+  });
+
   test("accepts selected indicators and a separately versioned strategy source", () => {
     expect(parseBacktestRequest({
       dataset: "sample-market",
+      timeframes: ["30m"],
       indicators: { "30m": [indicatorId] },
       strategy: {
         id: strategyId,
@@ -33,6 +63,7 @@ describe("backtest HTTP request validation", () => {
       },
     })).toEqual({
       dataset: "sample-market",
+      timeframes: ["30m"],
       indicators: { "30m": [indicatorId] },
       strategy: {
         id: strategyId,
@@ -45,10 +76,14 @@ describe("backtest HTTP request validation", () => {
   test("rejects malformed strategy identity, untrusted extra metadata, and indicator parameters", () => {
     expect(() => parseBacktestRequest({
       dataset: "market",
+      timeframes: ["1m"],
+      indicators: { "1m": [] },
       strategy: { id: "local-name", version: "1", source: "const onTimeframeClose = {};" },
     })).toThrow("UUID id");
     expect(() => parseBacktestRequest({
       dataset: "market",
+      timeframes: ["1m"],
+      indicators: { "1m": [] },
       strategy: {
         id: strategyId,
         version: "1",
@@ -58,6 +93,7 @@ describe("backtest HTTP request validation", () => {
     })).toThrow("id, version, and source");
     expect(() => parseBacktestRequest({
       dataset: "sample-market",
+      timeframes: ["30m"],
       indicators: { "30m": [{ id: indicatorId, parameters: { period: 10 } }] },
     })).toThrow("must contain UUID strings only");
   });
@@ -66,10 +102,13 @@ describe("backtest HTTP request validation", () => {
     expect(() => parseBacktestRequest({ dataset: "../market" })).toThrow("dataset ID");
     expect(() => parseBacktestRequest({
       dataset: "market",
+      timeframes: ["2w"],
       indicators: { "2w": [] },
     })).toThrow("Unsupported timeframe");
     expect(() => parseBacktestRequest({
       dataset: "market",
+      timeframes: ["1m"],
+      indicators: { "1m": [] },
       strategy: { id: strategyId, version: "1", source: "x".repeat(200_001) },
     })).toThrow("size limit");
   });

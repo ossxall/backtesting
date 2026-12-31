@@ -2,6 +2,7 @@ import type { StrategyData } from '../blocks'
 
 export type BacktestConfig = {
   dataset: string
+  timeframes: string[]
   indicators: Record<string, string[]>
   strategy: {
     id: string
@@ -34,6 +35,7 @@ export function buildBacktestConfig(
   const indicators: Record<string, string[]> = Object.fromEntries(
     (timeframeBlock?.timeframes ?? []).map((timeframe) => [timeframe, []]),
   )
+  const timeframes = Object.keys(indicators)
 
   for (const indicator of selectedIndicators) {
     const timeframeIndicators = indicators[indicator.timeframe] ??= []
@@ -42,6 +44,7 @@ export function buildBacktestConfig(
 
   return {
     dataset,
+    timeframes,
     indicators,
     strategy: { ...identity, source: strategySource },
   }

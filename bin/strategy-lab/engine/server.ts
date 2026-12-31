@@ -7,10 +7,16 @@ import { BACKTEST_DATABASE_FILE, runBacktest } from "./src/backtest.ts";
 import {
   BacktestRequestError,
   type HttpFetch,
+  type PublishedIndicatorContract,
   MAX_BACKTEST_REQUEST_BYTES,
   parseBacktestRequest,
+  parseStrategyValidationRequest,
   resolvePublishedIndicatorContracts,
 } from "./src/backtestRequest.ts";
+import {
+  StrategyValidationUnavailableError,
+  validateStrategySource,
+} from "./src/strategyValidation.ts";
 import {
   BASE_TIMEFRAME,
   TIMEFRAMES,
@@ -50,10 +56,14 @@ import {
 const DATASET_DIR = resolve(import.meta.dir, "dataset");
 const DATASET_CATALOG_PATH = "/api/strategy-lab/engine/datasets";
 const BACKTESTS_PATH = "/api/strategy-lab/engine/backtests";
+const STRATEGY_VALIDATE_PATH = "/api/strategy-lab/engine/strategies/validate";
 const DATASET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
 const DEFAULT_INDICATORS_SERVICE_URL = "http://127.0.0.1:3003";
 const DEFAULT_JOBS_DIR = resolve(import.meta.dir, ".jobs");
 const JOBS_MAX_IN_FLIGHT = 16;
+const MAX_ACTIVE_VALIDATIONS = 4;
+const VALIDATION_RATE_WINDOW_MS = 60_000;
+const VALIDATION_RATE_LIMIT = 120;
 
 type LogLevel = "info" | "warn" | "error";
 type LogFields = Record<string, unknown>;
@@ -192,6 +202,37 @@ export function createApiServer(options: ApiServerOptions = {}) {
     process.env.BACKTEST_RUNNER_HEALTH_URL ?? "http://127.0.0.1:8789/health";
   const natsUrl = options.natsUrl ?? process.env.NATS_URL ?? "nats://127.0.0.1:4222";
   let publisher: Promise<NatsConnection> | undefined;
+  let activeValidations = 0;
+  const validationRequests = new Map<string, { startedAt: number; count: number }>();
+  let server!: Bun.Server<unknown> & { internalServer?: Bun.Server<unknown> };
+
+  function acquireValidationSlot(request: Request): boolean {
+    const now = Date.now();
+    const key = server.requestIP(request)?.address ?? "local";
+    let bucket = validationRequests.get(key);
+    if (!bucket || now - bucket.startedAt >= VALIDATION_RATE_WINDOW_MS) {
+      bucket = { startedAt: now, count: 0 };
+      validationRequests.set(key, bucket);
+    }
+    if (bucket.count >= VALIDATION_RATE_LIMIT || activeValidations >= MAX_ACTIVE_VALIDATIONS) {
+      return false;
+    }
+    bucket.count += 1;
+    activeValidations += 1;
+    if (validationRequests.size > 1_024) {
+      for (const [address, entry] of validationRequests) {
+        if (now - entry.startedAt >= VALIDATION_RATE_WINDOW_MS) {
+          validationRequests.delete(address);
+        }
+      }
+    }
+    while (validationRequests.size > 2_048) {
+      const oldest = validationRequests.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      validationRequests.delete(oldest);
+    }
+    return true;
+  }
 
   async function publishJob(jobId: string): Promise<void> {
     if (options.publishJob) return options.publishJob(jobId);
@@ -227,11 +268,59 @@ export function createApiServer(options: ApiServerOptions = {}) {
     }
   }
 
-  const server = Bun.serve({
+  server = Bun.serve({
     hostname: options.hostname ?? "127.0.0.1",
     port: options.port ?? 8787,
     async fetch(request) {
       const { pathname } = new URL(request.url);
+      if (pathname === STRATEGY_VALIDATE_PATH) {
+        if (request.method !== "POST") {
+          return Response.json({ error: "Method not allowed" }, { status: 405 });
+        }
+        if (!acquireValidationSlot(request)) {
+          return Response.json(
+            { code: "VALIDATION_RATE_LIMITED", message: "Too many validation requests." },
+            { status: 429 },
+          );
+        }
+        try {
+          const value = await readRequestJson(request);
+          const validationRequest = parseStrategyValidationRequest(value);
+          let contracts: Map<string, PublishedIndicatorContract>;
+          try {
+            contracts = await resolvePublishedIndicatorContracts(
+              validationRequest,
+              indicatorsServiceUrl,
+              options.fetch ?? fetch,
+            );
+          } catch {
+            throw new StrategyValidationUnavailableError();
+          }
+          const result = await validateStrategySource(validationRequest, contracts, request.signal);
+          return Response.json(result, {
+            headers: { "Cache-Control": "no-store" },
+          });
+        } catch (error) {
+          if (error instanceof StrategyValidationUnavailableError) {
+            return Response.json(
+              { code: "VALIDATION_UNAVAILABLE", message: "Strategy validation is unavailable." },
+              { status: 503 },
+            );
+          }
+          if (error instanceof BacktestRequestError) {
+            return Response.json(
+              { code: "INVALID_VALIDATION_REQUEST", message: error.message },
+              { status: error.status },
+            );
+          }
+          return Response.json(
+            { code: "VALIDATION_UNAVAILABLE", message: "Strategy validation is unavailable." },
+            { status: 503 },
+          );
+        } finally {
+          activeValidations = Math.max(0, activeValidations - 1);
+        }
+      }
       if (pathname === BACKTESTS_PATH) {
         if (request.method === "GET") {
           try {
@@ -263,11 +352,44 @@ export function createApiServer(options: ApiServerOptions = {}) {
             );
           }
 
-          const contracts = await resolvePublishedIndicatorContracts(
-            backtestRequest,
-            indicatorsServiceUrl,
-            options.fetch ?? fetch,
-          );
+          const hasStrategy = backtestRequest.strategy !== undefined;
+          if (hasStrategy && !acquireValidationSlot(request)) {
+            return Response.json(
+              { error: "Strategy validation is busy. Try again shortly." },
+              { status: 429 },
+            );
+          }
+          let contracts: Map<string, PublishedIndicatorContract>;
+          let validation: Awaited<ReturnType<typeof validateStrategySource>> | undefined;
+          try {
+            contracts = await resolvePublishedIndicatorContracts(
+              backtestRequest,
+              indicatorsServiceUrl,
+              options.fetch ?? fetch,
+            );
+            if (backtestRequest.strategy) {
+              validation = await validateStrategySource({
+                timeframes: backtestRequest.timeframes,
+                indicators: backtestRequest.indicators,
+                strategy: { source: backtestRequest.strategy.source },
+              }, contracts, request.signal);
+            }
+          } catch (error) {
+            if (backtestRequest.strategy) {
+              throw new StrategyValidationUnavailableError();
+            }
+            throw error;
+          } finally {
+            if (hasStrategy) {
+              activeValidations = Math.max(0, activeValidations - 1);
+            }
+          }
+          if (validation && !validation.valid) {
+            return Response.json(validation, {
+              status: 422,
+              headers: { "Cache-Control": "no-store" },
+            });
+          }
           if (needsWorker) {
             if (!await isolatedRunnerReady()) {
               throw new BacktestRequestError(
@@ -371,6 +493,12 @@ export function createApiServer(options: ApiServerOptions = {}) {
             headers: { "Cache-Control": "no-store" },
           });
         } catch (error) {
+          if (error instanceof StrategyValidationUnavailableError) {
+            return Response.json(
+              { code: "VALIDATION_UNAVAILABLE", message: "Strategy validation is unavailable." },
+              { status: 503 },
+            );
+          }
           if (error instanceof BacktestRequestError) {
             log("warn", "backtest_request_rejected", {
               requestId,
