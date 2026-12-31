@@ -1,0 +1,3 @@
+export const MAX_DECISION_VALUE_BYTES = 16_384;
+export const MAX_DECISION_TOTAL_BYTES = 500_000_000;
+export const MAX_DECISIONS = 1_000_000;

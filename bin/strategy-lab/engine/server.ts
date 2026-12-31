@@ -21,6 +21,11 @@ import {
   type Timeframe,
 } from "./src/types.ts";
 import { listPersistedBacktests } from "./src/persistence.ts";
+import {
+  MAX_DECISION_TOTAL_BYTES,
+  MAX_DECISION_VALUE_BYTES,
+  MAX_DECISIONS,
+} from "./src/strategyLimits.ts";
 import { sha256 } from "./src/canonical.ts";
 import { hashFile } from "./src/dataset.ts";
 import { readParquetCandles } from "./src/dataset.ts";
@@ -837,7 +842,7 @@ function validateWorkerResult(
     throw new TypeError("Worker artifact contains an unrequested strategy hash.");
   }
   let decisionBytes = 0;
-  if (value.decisions.length > 100_000) throw new RangeError("Worker artifact contains too many decisions.");
+  if (value.decisions.length > MAX_DECISIONS) throw new RangeError("Worker artifact contains too many decisions.");
   const seenDecisions = new Set<string>();
   for (const decision of value.decisions) {
     if (
@@ -874,7 +879,10 @@ function validateWorkerResult(
     seenDecisions.add(decisionKey);
     const serializedDecision = JSON.stringify(decision.value);
     decisionBytes += Buffer.byteLength(serializedDecision);
-    if (Buffer.byteLength(serializedDecision) > 16_384 || decisionBytes > 16_000_000) {
+    if (
+      Buffer.byteLength(serializedDecision) > MAX_DECISION_VALUE_BYTES ||
+      decisionBytes > MAX_DECISION_TOTAL_BYTES
+    ) {
       throw new RangeError("Worker artifact decisions exceed the output limit.");
     }
   }

@@ -17,11 +17,13 @@ import {
 import { valueAtIndex } from "./indicators.ts";
 import { canonicalJson } from "./canonical.ts";
 import { isSupportedCodeId } from "./dependencies.ts";
+import {
+  MAX_DECISION_TOTAL_BYTES,
+  MAX_DECISION_VALUE_BYTES,
+  MAX_DECISIONS,
+} from "./strategyLimits.ts";
 
 const STRATEGY_ROOT = new URL("../Strategy/", import.meta.url);
-const MAX_DECISION_VALUE_BYTES = 16_384;
-const MAX_DECISION_TOTAL_BYTES = 16_000_000;
-const MAX_DECISIONS = 100_000;
 
 export interface PreparedStrategy {
   implementation: StrategyImplementation | null;
