@@ -18,8 +18,8 @@ The compiler validates the result and requires each output to be an aligned
 series of finite numbers or `null`. Strategy Lab then extracts one value per
 series for each candle. Strategy code can access values such as
 `snapshot.current.rsi`, but static validation only knows that outputs are
-`Record<string, number | null>`; it does not know the available output names
-or their declared nullability.
+`Record<string, number | null>`; it does not know the available output names,
+and it treats every output as nullable.
 
 Published indicator contracts are separately versioned with
 `contractSchemaVersion`. Both the compiler result and the published catalog
@@ -56,11 +56,21 @@ type SeriesOutputSchema = {
 };
 ```
 
+`outputSchema` is the single source of truth for the names and types of an
+indicator's outputs. Its top-level keys are the output names, and each entry
+contains all per-output metadata needed by compiler, runtime, and TypeScript
+validation. Do not duplicate this information in a nested `outputs` schema or
+in separate per-output metadata such as `outputNullability`.
+
 Here, `nullable` describes whether individual entries in `values` may be
 `null`, not whether the series object itself may be absent. This supports
 warm-up periods and calculation gaps while keeping the runtime series payload
 unchanged. An indicator with no calculation outputs can return empty
 `outputSchema` and `outputs` objects.
+
+The snapshot envelope has its own nullability: `current` can be `null` before
+the first candle, and `previous` can be `null` before a prior candle exists.
+Those cases do not change the schema for individual output values.
 
 The schema and values must agree:
 
@@ -73,13 +83,38 @@ The schema and values must agree:
 - Unknown schema fields and unsupported kinds or value types are rejected.
 - `visual` keeps its existing `ChartDocument | null` behavior.
 
+## TypeScript type generation
+
+The static validator should derive exact snapshot types from the validated
+`outputSchema`. For example, the RSI schema above produces the equivalent of:
+
+```ts
+type RsiSnapshot = {
+  current: { readonly rsi: number | null } | null;
+  previous: { readonly rsi: number | null } | null;
+};
+```
+
+In general, each schema key becomes a known property. Its value type is
+`number | null` when `nullable` is `true`, and `number` otherwise. Do not use
+an open index signature such as `Record<string, number | null>`: unknown
+property access should be a TypeScript error. Enable `noUncheckedIndexedAccess`
+for the generated validation program so dynamic indexing cannot bypass the
+declared property types.
+
+The validator may generate declarations from the schema, but must first
+validate the schema and emit only its supported descriptors and safely encoded
+property names. `outputSchema` is data, not TypeScript source or a place to
+embed arbitrary type expressions.
+
 ## Why keep the schema separate?
 
 `outputSchema` describes the contract; `outputs` carries the calculated
 series. Keeping them separate avoids mixing static metadata into runtime
 values and makes exact key-set validation straightforward. Strategy Lab can
 also reuse the schema to generate static types without changing how it reads
-series values.
+series values. The schema object itself remains the complete per-output
+description; `outputs` does not repeat its type metadata.
 
 Putting `valueType` and `nullable` directly inside each `outputs` entry is
 possible, but it couples descriptions to payloads. The current compiler
@@ -103,18 +138,21 @@ provide editor type checking.
    catalog database constraint/migration and the publish, list, and
    get-indicator API responses.
 
-The strategy service must receive the schema as part of the resolved
-published contract. The source digest currently covers `contractTs`; the
-catalog should bind the stored schema to that immutable contract, either by
-deriving it at publication from the compiler result or by including it in a
-deterministic package digest.
+The strategy service must receive the schema as part of the server-resolved
+published contract; the validation request must not be allowed to supply or
+override it. Bind the stored schema to the immutable contract by storing the
+compiler-validated pair in an immutable catalog revision, or include both the
+source and schema in a deterministic package digest. A digest over `contractTs`
+alone does not cryptographically cover separately stored schema metadata.
 
 ## Strategy Lab runtime and static validation
 
 At runtime, Strategy Lab should use the validated schema when canonicalizing
 indicator results. It should reject a missing or mismatched schema, undeclared
 outputs, incorrect series lengths, and values that violate `valueType` or
-`nullable`. The resulting strategy snapshot can remain value-only:
+`nullable`. For v2 contracts, this schema replaces nullability inferred from
+runtime values or separate `outputNullability` metadata. The resulting
+strategy snapshot can remain value-only:
 
 ```ts
 {
@@ -123,16 +161,19 @@ outputs, incorrect series lengths, and values that violate `valueType` or
 }
 ```
 
-For static strategy validation, pass the trusted schema through
-`StrategyValidationRequest` to the validation worker. The worker currently
-receives only indicator IDs, code IDs, hashes, and contract versions; it must
-not start parsing or executing `contractTs` to infer output types.
+For static strategy validation, resolve the trusted schema from the catalog
+server-side and pass it with the selected published contracts to the
+validation worker. Do not trust schema metadata supplied by the strategy
+request. The worker currently receives only indicator IDs, code IDs, hashes,
+and contract versions; it must not start parsing or executing `contractTs` to
+infer output types.
 
-Generate per-indicator snapshot types from the schema. For example, an RSI
-schema with `nullable: true` should make `current.rsi` and `previous.rsi`
-have type `number | null`; a non-nullable output should have type `number`.
-Known output names should be exposed as properties, with the type definition
-deciding whether unknown properties are rejected. This lets existing
+Generate per-indicator snapshot types from each contract's `outputSchema`.
+Select the schema by the indicator's `codeId` and timeframe; these identify
+which schema applies and do not duplicate output metadata. An RSI schema with
+`nullable: true` makes `current.rsi` and `previous.rsi` have type
+`number | null`; a non-nullable output has type `number`. Known output names
+are exact properties and unknown names are rejected. This lets existing
 `typeof value === "number"` checks narrow nullable outputs safely.
 
 ## Persistence and replay
@@ -161,6 +202,10 @@ supported through an explicit v1 adapter or be required to be republished as
 v2. Do not silently interpret a v1 result as v2 or infer a v2 schema from
 runtime values.
 
+The initial `outputSchema` descriptor set is versioned by these existing v2
+formats; do not add a third, nested schema version unless output descriptors
+need to evolve independently later.
+
 If output schema is stored in persisted backtests, retain historical schema-v1
 records and make replay handle them explicitly; do not assume every saved
 indicator has a v2 schema.
@@ -171,7 +216,8 @@ indicator has a v2 schema.
 2. Publish and retrieve validated schemas with the catalog version bump.
 3. Add strategy request plumbing and schema-driven static types.
 4. Add runtime schema validation and tests for key mismatch, alignment,
-   nullable values, and invalid value types.
+   nullable values, invalid value types, unknown TypeScript properties, and
+   per-output nullable versus non-nullable typing.
 5. Add persistence/replay metadata only if self-describing historical
    results are a product requirement.
 6. Preserve or explicitly retire v1 compatibility and test both paths.
