@@ -120,8 +120,10 @@ Cada handler recibe:
   los timeframes soportados, incluido el timeframe del handler. Antes del primer
   cierre de un timeframe, su snapshot permanece en el mapa con `candle: null`;
   no se crea una vela artificial.
-- `index`: índice de la vela de `1m` cuyo cierre corresponde a esta evaluación
-  y donde se registra la decisión. No es necesariamente igual a `candle.index`.
+- `index`: índice de la vela base cuyo cierre corresponde a esta evaluación y
+  donde se registra la decisión. Actualmente la granularidad base es `1m`, por
+  ser la del único dataset disponible. No es necesariamente igual a
+  `candle.index`.
 - `decisionTime`: instante de evaluación/cierre en milisegundos desde epoch.
 
 Al consultar otro timeframe se obtiene su último valor cerrado disponible en
@@ -153,10 +155,10 @@ timeframe, no a la evaluación previa de 1m.
   de ese handler.
 - `return;` (`undefined`) significa que no hay decisión. Cualquier resultado de
   decisión debe ser serializable.
-- Cada resultado debe conservar el timeframe disparador, el índice 1m y el valor.
-  Cada decisión persistida también incluye `strategyId` y `strategyVersion`. El
-  servicio `/strategies` asocia esos metadatos con los resultados; el motor no
-  asigna ni gestiona la identidad de la estrategia.
+- Cada resultado debe conservar el timeframe disparador, el índice de la vela
+  base y el valor. Cada decisión persistida también incluye `strategyId` y
+  `strategyVersion`. El servicio `/strategies` asocia esos metadatos con los
+  resultados; el motor no asigna ni gestiona la identidad de la estrategia.
 - Si un handler lanza un error, el backtest falla y el error se propaga; los
   handlers siguientes de ese paso no se ejecutan.
 - La persistencia y el replay deben conservar todas las decisiones simultáneas,
@@ -169,13 +171,38 @@ timeframe, no a la evaluación previa de 1m.
 
 La implementación debe actualizar el esquema de persistencia y su migración para
 conservar `strategyId`, `strategyVersion`, el timeframe disparador, el
-índice 1m y el valor de cada decisión. La asociación con el ID y la versión de la
-estrategia corresponde al servicio `/strategies`, no al motor. También debe
-actualizar la validación del resultado del worker y el formato de replay para
-preservar varias decisiones del mismo índice y su asociación con la estrategia.
+índice de la vela base y el valor de cada decisión. La asociación con el ID y la
+versión de la estrategia corresponde al servicio `/strategies`, no al motor.
+También debe actualizar la validación del resultado del worker y el formato de
+replay para preservar varias decisiones del mismo índice y su asociación con la
+estrategia.
 
-Las pruebas deben cubrir, como mínimo, cierres simultáneos de varios timeframes,
-orden determinista, snapshots sin vela cerrada, disponibilidad del cierre exacto
-en `decisionTime`, ausencia de lectura futura y atribución correcta de decisiones
-al timeframe disparador. También deben verificar que un handler no emite más de
-una decisión por cierre y que un error en cualquier handler falla el backtest.
+El replay debe representar la ejecución completa del backtest a la granularidad
+del dataset base: un frame ordenado por cada vela base procesada, incluso si en
+ese paso no se produjo ninguna decisión. La granularidad no debe quedar fijada
+permanentemente a `1m`; actualmente es `1m` porque es la del único dataset
+disponible. No se deben inventar frames para velas ausentes del dataset.
+
+Cada frame de replay debe incluir, como mínimo:
+
+- El índice y el timestamp de la vela base, junto con la vela procesada.
+- Una lista `decisions`, que puede estar vacía y debe conservar todas las
+  decisiones del paso, incluidas las simultáneas. Cada decisión conserva su
+  timeframe disparador, `strategyId`, `strategyVersion` y valor.
+- El estado observable del backtest después de procesar el paso, incluyendo
+  órdenes, ejecuciones, saldo, posiciones, equity y costes cuando apliquen.
+
+El replay debe guardar también metadatos suficientes para identificar y
+reproducir el resultado: dataset y granularidad, rango procesado, estrategia y
+versión, configuración del backtest y versión del motor. Los indicadores y
+otros valores derivados pueden recalcularse en vez de persistirse solo si el
+recálculo es reproducible con esas versiones y datos; si el replay debe
+mostrarlos sin recalcular, deben persistirse.
+
+Las pruebas deben cubrir, como mínimo, un frame por cada vela base procesada,
+incluidos los pasos sin decisiones; conservación del estado y metadatos del
+replay; cierres simultáneos de varios timeframes; orden determinista; snapshots
+sin vela cerrada; disponibilidad del cierre exacto en `decisionTime`; ausencia
+de lectura futura y atribución correcta de decisiones al timeframe disparador.
+También deben verificar que un handler no emite más de una decisión por cierre y
+que un error en cualquier handler falla el backtest.
