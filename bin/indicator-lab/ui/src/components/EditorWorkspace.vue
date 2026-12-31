@@ -644,6 +644,17 @@ function errorMessage(error: unknown): string {
           >
             <span class="toolbar-button-label">Save</span>
           </UButton>
+          <USeparator
+            orientation="vertical"
+            decorative
+            style="
+              box-sizing: border-box;
+              flex: 0 0 1px;
+              width: 1px;
+              height: 16px;
+              border-left: 1px solid var(--ui-border-accented);
+            "
+          />
           <UButton
             icon="i-lucide-send"
             size="xs"
