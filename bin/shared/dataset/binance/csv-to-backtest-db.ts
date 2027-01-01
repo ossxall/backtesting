@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeTimeseries } from "../../backtest-db/index.ts";
+import { writeTimeseries } from "../../dataset-db/index.ts";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const input = join(

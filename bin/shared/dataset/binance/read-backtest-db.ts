@@ -1,6 +1,6 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openTimeseries, type TimeSeriesBatch } from "../../backtest-db/index.ts";
+import { openTimeseries, type TimeSeriesBatch } from "../../dataset-db/index.ts";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const database = join(
