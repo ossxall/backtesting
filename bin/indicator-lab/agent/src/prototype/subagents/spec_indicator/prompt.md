@@ -157,15 +157,26 @@ Give the formulas in calculation order. Define every variable and convention nee
 
 #### Incremental Bar-by-Bar Version
 
-Include a subsection titled `### Incremental Bar-by-Bar Version` in the generated specification. Describe how to calculate the indicator as bars arrive one at a time, including:
+Include a subsection titled `### Incremental Bar-by-Bar Version` in every generated specification. Describe the incremental calculation as receiving one `Bar` event at a time. Each `Bar` contains exactly one sample for each existing input field (`O`, `H`, `L`, `C`, `V`, and `T`); do not add fields or invent a runtime API. This event-based calculation is distinct from the fixed batch/snapshot input contract above.
 
-- the state that must be initialized and carried between bars, or state explicitly that no additional state is needed;
-- per-bar update logic, warm-up, rolling-window requirements, and reset behavior;
-- how to handle a forming bar whose values change, so repeated updates replace its provisional result rather than counting it as a new bar;
-- how invalid inputs, gaps, historical corrections, and any future-bar confirmation affect state and outputs;
-- how the incremental calculation avoids lookahead and relates to the fixed snapshot input contract. Do not invent a runtime API or imply that state persists across calls unless the specification explicitly requires it.
+Define the logical state needed between successive bar events, without prescribing how a runtime stores it:
 
-The standard (batch/snapshot) output and incremental output MUST be identical for the same input data and configuration: use the same output keys, length, per-bar alignment, values, and `null` placement. Explain how the incremental calculation preserves this parity; do not define a different formula, initialization, or warm-up behavior. If floating-point operation ordering makes bit-for-bit equality impossible, state the reason and a justified comparison tolerance, and require parity tests within that tolerance.
+- Include a state table with each variable's name, type, initial value, update rule, and reset condition. State explicitly when no additional state is required.
+- State time and memory complexity per update when it can be determined from the specified algorithm; do not invent performance guarantees.
+- Specify per-bar calculation order, recursive and rolling updates, intermediate values, initialization, warm-up, historical dependencies, and reset boundaries.
+
+Define the forming-bar lifecycle using `T`:
+
+- If an event has the same `T` as the current forming bar, treat it as a revision of that bar. Recalculate its provisional output from committed state and the latest bar values; never apply the revision on top of its previous provisional contribution.
+- If an event has a newer `T`, commit the previous forming bar using the latest values received for it, then process the newer bar as the new forming bar. State any assumptions about finalization that this lifecycle requires.
+- Define behavior for out-of-order timestamps. A single-`Bar` event cannot by itself reveal arbitrary corrections to older bars; state that such corrections require replaying the affected history (or the full history if required) to rebuild state, and do not claim they can be detected or reconstructed without that data.
+- For any future-bar confirmation or other retroactive result changes, state exactly which earlier output indices may change on each update and preserve the original delay and repainting behavior.
+
+Define how invalid or non-finite bar values and irregular time gaps affect both the standard calculation and incremental state. In particular, when a rolling calculation uses invalid values, specify how those values enter and leave the state/window; do not assume that subtracting an invalid value (such as `NaN`) removes its effect.
+
+Explain how sequential processing of `Bar` events avoids lookahead and relates to the fixed batch/snapshot contract. For each event, compare incremental results with the standard calculation on the equivalent ordered history, using the latest revision of the forming bar. The standard (batch/snapshot) and incremental outputs MUST match for the same history and configuration: preserve output keys, series length, per-bar alignment, numerical values, `null` placement, initialization, warm-up boundaries, and historical confirmation behavior. Require parity checks after every event, including multiple successive revisions of a forming bar and any events that revise earlier outputs; checking only the final history is insufficient.
+
+Do not introduce a different formula, initialization strategy, smoothing method, or warm-up period. Prefer identical floating-point operation ordering. If bit-for-bit equality cannot be guaranteed because of operation ordering or numerical precision, explain why, define a justified comparison tolerance, and require parity tests within that tolerance. Include language-neutral pseudocode when needed to make the complete event, state-commit, and provisional-update lifecycle unambiguous.
 
 ### 6. Pseudocode
 
@@ -259,7 +270,7 @@ State only implementation-relevant facts not already clear from the specificatio
 - [ ] All six inputs (`O`, `H`, `L`, `C`, `V`, `T`) are declared and marked used or unused.
 - [ ] Every parameter has a type, default, and valid range or an explanation that bounds do not apply.
 - [ ] Every output has a defined meaning, type, alignment, null behavior, and warm-up condition.
-- [ ] The incremental bar-by-bar calculation is described and its outputs are required to match the standard calculation for identical inputs and parameters.
+- [ ] The incremental `Bar` event lifecycle is described, including forming-bar revisions, and parity with the standard calculation is required after every event.
 - [ ] The spec explicitly lists testable properties, with preconditions, assertions, and tolerances, and covers every output attribute.
 - [ ] Formula and initialization are precise; required pseudocode has no undefined variables or ambiguous indexing.
 - [ ] No-lookahead behavior is specified; confirmation delay and repainting are described when applicable.
