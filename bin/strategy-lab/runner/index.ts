@@ -461,8 +461,8 @@ async function runWorker(
     "--read-only",
     "--cap-drop=ALL",
     "--security-opt=no-new-privileges",
-    "--memory=10g",
-    "--memory-swap=10g",
+    "--memory=16g",
+    "--memory-swap=16g",
     "--cpus=1",
     "--pids-limit=64",
     "--ulimit", "nofile=256:256",
@@ -478,7 +478,7 @@ async function runWorker(
     try {
       log("info", "backtest_worker_started", {
         jobId,
-        memoryLimitBytes: 10_737_418_240,
+        memoryLimitBytes: 17_179_869_184,
         cpuLimit: 1,
         pidsLimit: 64,
         timeoutMs: WORKER_TIMEOUT_MS,
