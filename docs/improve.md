@@ -14,10 +14,9 @@ decodificar JSON, CBOR, imágenes u otros formatos.
 
 ## Formato de datos
 
-Definir v2 sin cambiar la interpretación de los archivos OHLCV existentes:
+Definir v2 como el único formato admitido por el almacén:
 
-- Todos los enteros multibyte se serializan en little-endian, siguiendo el
-  formato actual.
+- Todos los enteros multibyte se serializan en little-endian.
 - La cabecera v2 tiene 64 bytes. Su layout es:
 
   | Offset | Tamaño | Campo |
@@ -45,8 +44,7 @@ Definir v2 sin cambiar la interpretación de los archivos OHLCV existentes:
 - El payload es opaco. No se infiere su tipo desde el nombre o la extensión del
   archivo. El codec, si se necesita, pertenece al consumidor; no se serializan
   objetos JavaScript implícitamente.
-- Un dataset vacío no se publica: el escritor lo rechaza, igual que hace la API
-  OHLCV actual.
+- Un dataset vacío no se publica: el escritor lo rechaza.
 - El índice disperso guarda en cada checkpoint el timestamp, el número de fila
   (base cero) y el offset absoluto en bytes del registro. El offset es necesario
   porque los registros tienen tamaño variable. Cada entrada tiene campos
@@ -160,13 +158,10 @@ Las entradas `Buffer` deben tratarse como `Uint8Array` y serializar exactamente
 la vista indicada por `byteOffset` y `byteLength`, no todo el `ArrayBuffer`
 subyacente.
 
-## Compatibilidad y transición
+## Migración de consumidores
 
-- Mantener la lectura de la versión OHLCV actual; no reinterpretar archivos v1
-  como registros genéricos.
-- Añadir lectura y escritura v2 y despachar según la versión de la cabecera.
-- Mantener adaptadores OHLCV sobre el almacén genérico o conservar las funciones
-  existentes como API de compatibilidad.
+- El almacén solo lee y escribe el formato genérico v2; los archivos OHLCV v1
+  no son compatibles y deben regenerarse en formato v2.
 - Actualizar los consumidores encontrados en
   `bin/shared/dataset/binance/csv-to-backtest-db.ts` y
   `bin/shared/dataset/binance/read-backtest-db.ts`.
@@ -190,7 +185,7 @@ subyacente.
   inconsistentes.
 - Verificar que un fallo de la fuente o de validación no publique un archivo
   parcial y limpie el archivo temporal cuando sea posible.
-- Pruebas de compatibilidad con archivos OHLCV v1.
+- Verificar que los archivos OHLCV v1 se rechacen como formato no compatible.
 - Benchmark de escritura, lectura secuencial, seek por timestamp y fila, tiempo
   de apertura y memoria máxima con payloads pequeños, grandes y mixtos. Medir
   percentiles de latencia y comparar densidades del índice; las pruebas de
