@@ -109,6 +109,7 @@ Use these headings in this order. If a section has no applicable content, state 
 ## 3. Configuration Parameters
 ## 4. Output Data Contract
 ## 5. Calculation Logic
+### Incremental Bar-by-Bar Version
 ## 6. Pseudocode
 ## 7. Behavioral Rules and Edge Cases
 ## 8. Visual Specification
@@ -153,6 +154,18 @@ Specify exact warm-up behavior, output length, alignment, and the condition for 
 ### 5. Calculation Logic
 
 Give the formulas in calculation order. Define every variable and convention needed to reproduce the selected variant, including initialization, smoothing, resets, units, and precision-sensitive behavior. Explain relevant alternatives if they materially change results and say why the selected variant applies.
+
+#### Incremental Bar-by-Bar Version
+
+Include a subsection titled `### Incremental Bar-by-Bar Version` in the generated specification. Describe how to calculate the indicator as bars arrive one at a time, including:
+
+- the state that must be initialized and carried between bars, or state explicitly that no additional state is needed;
+- per-bar update logic, warm-up, rolling-window requirements, and reset behavior;
+- how to handle a forming bar whose values change, so repeated updates replace its provisional result rather than counting it as a new bar;
+- how invalid inputs, gaps, historical corrections, and any future-bar confirmation affect state and outputs;
+- how the incremental calculation avoids lookahead and relates to the fixed snapshot input contract. Do not invent a runtime API or imply that state persists across calls unless the specification explicitly requires it.
+
+The standard (batch/snapshot) output and incremental output MUST be identical for the same input data and configuration: use the same output keys, length, per-bar alignment, values, and `null` placement. Explain how the incremental calculation preserves this parity; do not define a different formula, initialization, or warm-up behavior. If floating-point operation ordering makes bit-for-bit equality impossible, state the reason and a justified comparison tolerance, and require parity tests within that tolerance.
 
 ### 6. Pseudocode
 
@@ -246,6 +259,7 @@ State only implementation-relevant facts not already clear from the specificatio
 - [ ] All six inputs (`O`, `H`, `L`, `C`, `V`, `T`) are declared and marked used or unused.
 - [ ] Every parameter has a type, default, and valid range or an explanation that bounds do not apply.
 - [ ] Every output has a defined meaning, type, alignment, null behavior, and warm-up condition.
+- [ ] The incremental bar-by-bar calculation is described and its outputs are required to match the standard calculation for identical inputs and parameters.
 - [ ] The spec explicitly lists testable properties, with preconditions, assertions, and tolerances, and covers every output attribute.
 - [ ] Formula and initialization are precise; required pseudocode has no undefined variables or ambiguous indexing.
 - [ ] No-lookahead behavior is specified; confirmation delay and repainting are described when applicable.
