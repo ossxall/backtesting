@@ -13,3 +13,4 @@ bin/strategy-lab/strategies/.env
 .secret
 *.z
 *.CHECKSUM
+cursor-db
