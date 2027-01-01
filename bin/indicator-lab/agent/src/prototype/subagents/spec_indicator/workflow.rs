@@ -9,12 +9,15 @@ use serde::Serialize;
 use std::time::Instant;
 
 const MAX_OUTPUT_ATTEMPTS: usize = 2;
-const SPECIFICATION_SECTIONS: [&str; 14] = [
+const SPECIFICATION_HEADINGS: [&str; 17] = [
     "## 1. Indicator Overview",
     "## 2. Input Data",
     "## 3. Configuration Parameters",
     "## 4. Output Data Contract",
-    "## 5. Calculation Logic",
+    "## 5. Incremental Calculation Logic",
+    "### 5.1 Mathematical Definition",
+    "### 5.2 State",
+    "### 5.3 Bar Event Lifecycle",
     "## 6. Pseudocode",
     "## 7. Behavioral Rules and Edge Cases",
     "## 8. Visual Specification",
@@ -187,8 +190,9 @@ async fn create_inner(
                 "{original_request}\n\n\
                  Your previous response did not satisfy the required output contract. \
                  Return a fresh, complete corrected response. Include all required \
-                 specification sections in order, or return BLOCKED: followed by specific \
-                 unresolved questions. Do not include an explanation or file path."
+                 specification headings in order, including the three Section 5 \
+                 subsections, or return BLOCKED: followed by specific unresolved questions. \
+                 Do not include an explanation or file path."
             )
         };
         let output = llm.complete(phase, &system, &request, session).await?;
@@ -224,12 +228,30 @@ fn parse_output(output: &str) -> Result<SpecIndicatorResult> {
         bail!("specification must begin with a Markdown H1 title");
     }
 
-    let mut remaining = output;
-    for section in SPECIFICATION_SECTIONS {
-        let Some(section_position) = remaining.find(section) else {
-            bail!("specification is missing required section `{section}`");
+    let mut next_heading_index = 0;
+    for line in output.lines().filter(|line| line.starts_with('#')) {
+        let Some(heading_index) = SPECIFICATION_HEADINGS
+            .iter()
+            .position(|required_heading| *required_heading == line)
+        else {
+            continue;
         };
-        remaining = &remaining[section_position + section.len()..];
+
+        if heading_index != next_heading_index {
+            let expected_heading = SPECIFICATION_HEADINGS
+                .get(next_heading_index)
+                .copied()
+                .unwrap_or("no additional required heading");
+            bail!("required heading `{line}` is out of order; expected `{expected_heading}`");
+        }
+        next_heading_index += 1;
+    }
+
+    if next_heading_index < SPECIFICATION_HEADINGS.len() {
+        bail!(
+            "specification is missing required heading `{}`",
+            SPECIFICATION_HEADINGS[next_heading_index]
+        );
     }
 
     Ok(SpecIndicatorResult::Created {
@@ -244,12 +266,12 @@ mod tests {
     fn valid_specification() -> String {
         format!(
             "# Relative Strength Index (RSI)\n\n{}",
-            SPECIFICATION_SECTIONS.join("\n\n")
+            SPECIFICATION_HEADINGS.join("\n\n")
         )
     }
 
     #[test]
-    fn accepts_complete_specification_with_required_sections_in_order() {
+    fn accepts_complete_specification_with_required_headings_in_order() {
         let output = valid_specification();
 
         assert!(matches!(
@@ -263,7 +285,7 @@ mod tests {
         assert!(parse_output("# RSI\n\n## 1. Indicator Overview").is_err());
         let reordered = format!(
             "# RSI\n\n{}",
-            SPECIFICATION_SECTIONS
+            SPECIFICATION_HEADINGS
                 .iter()
                 .rev()
                 .copied()
@@ -271,6 +293,28 @@ mod tests {
                 .join("\n\n")
         );
         assert!(parse_output(&reordered).is_err());
+    }
+
+    #[test]
+    fn rejects_the_old_calculation_heading() {
+        let outdated = valid_specification().replace(
+            "## 5. Incremental Calculation Logic",
+            "## 5. Calculation Logic",
+        );
+
+        assert!(parse_output(&outdated).is_err());
+    }
+
+    #[test]
+    fn requires_incremental_calculation_subsections_in_order() {
+        let missing_state = valid_specification().replace("### 5.2 State\n\n", "");
+        assert!(parse_output(&missing_state).is_err());
+
+        let out_of_order = valid_specification().replace(
+            "### 5.1 Mathematical Definition\n\n### 5.2 State",
+            "### 5.2 State\n\n### 5.1 Mathematical Definition",
+        );
+        assert!(parse_output(&out_of_order).is_err());
     }
 
     #[test]
