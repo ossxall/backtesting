@@ -4,6 +4,28 @@ Read the provided `spec.md` and implement its indicator as TypeScript source fil
 provided implementation directory. Always create an implementation entry point, a `visual.ts`
 module at the root of that directory, and a test module covering the properties and acceptance
 cases in the specification, including visual behavior and output bindings.
+
+Implement the indicator as a true bar-by-bar state machine. The calculation path must accept one
+bar event at a time and derive each result from that bar plus bounded retained state. Do not
+implement the indicator by recalculating it over the complete history, by scanning prior bars for
+each output, or by keeping an unbounded copy of processed bars for calculation. Retain only the
+state and parameter-bounded windows required by the specification; output arrays required by a
+contract adapter are not calculation state.
+
+Follow the specification's event lifecycle exactly. Keep committed state separate from the
+forming bar's provisional calculation. A revision of the forming bar must replace its latest
+values and recalculate from committed state, never apply on top of the prior provisional result.
+Commit each bar to state exactly once when a later bar arrives. Reject out-of-order or invalid
+events without mutating state or outputs, and implement reset and replay behavior as specified.
+If the source formula is expressed as a batch calculation, translate the formula into this
+incremental state machine rather than preserving a batch calculation as the production path.
+
+The implementation entry point and tests must make the one-bar processing lifecycle usable and
+verifiable, including repeated revisions, commits, rejected events, reset, warm-up, and any
+specified retroactive changes. Do not invent a runtime API or signature that conflicts with the
+specification or repository conventions. Tests may use a simple reference calculation for
+comparison only when it is test-only and does not become an alternative production calculation.
+
 `visual.ts` is mandatory even when the indicator's visual is basic. It must contain the
 implementation of the visual behavior in Section 8, not an empty placeholder, and the entry
 point must integrate it according to the specification and established repository conventions.
