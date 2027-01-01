@@ -148,14 +148,17 @@ Cada entrada ocupa 16 bytes:
 | 8 | 8 | `u64` | Índice de fila del checkpoint |
 
 Se escribe una entrada para las filas `0`, `indexStride`, `2 * indexStride`, etc.
-El stride por defecto es `65_536` registros y debe ser un entero positivo que
+El stride por defecto es `16_384` registros y debe ser un entero positivo que
 quepa en `u32`. La cantidad de entradas es
 `ceil(recordCount / indexStride)`. `indexOffset` debe ser igual a
 `dataOffset + recordCount * 48`.
 
-Al abrir, el lector carga y valida el header y el índice, pero no los registros
-completos. `lowerBoundTime` busca el checkpoint adecuado y lee desde allí hasta
-encontrar el primer timestamp que cumple la condición.
+Al abrir, el lector carga y valida el header y el índice, pero no lee los
+registros de datos para verificar cada checkpoint. `lowerBoundTime` busca el
+checkpoint adecuado y lee desde allí un bloque contiguo hasta encontrar el
+primer timestamp que cumple la condición; no debe hacer una lectura de disco por
+registro. Con el stride predeterminado, el bloque máximo de búsqueda cubre unos
+0,75 MiB de registros, y el índice de un archivo de 300 GB ocupa unos 6 MiB.
 
 ### 5.4 Tamaño y validación del archivo
 
@@ -167,8 +170,11 @@ El tamaño debe ser exactamente:
 
 El lector rechaza magic, versión, esquema, flags, tamaños, offsets, stride o
 conteos incompatibles, además de archivos truncados o con longitud inesperada.
-También valida que el índice sea creciente, que sus filas correspondan a los
-checkpoints definidos y que sus timestamps coincidan con los datos.
+Al abrir, valida que las filas del índice correspondan a los checkpoints
+definidos y que sus timestamps sean estrictamente crecientes, sin recorrer los
+datos ni hacer lecturas dispersas por cada checkpoint. La comprobación de que
+cada timestamp del índice coincide con su registro se reserva para una
+validación profunda opcional; no forma parte de la apertura normal.
 
 Los índices y conteos del formato son de 64 bits. La implementación debe
 rechazar offsets que el runtime no pueda representar de forma segura como
@@ -184,6 +190,8 @@ posiciones numéricas de JavaScript.
 - Los timestamps deben ser `bigint`, estar dentro de `int64` y ser estrictamente
   crecientes. No se exige una cadencia fija ni que no existan huecos.
 - Un dataset vacío se rechaza.
+- La escritura debe completar cada buffer aunque una operación de escritura del
+  sistema de archivos acepte solo una parte de los bytes solicitados.
 - Por defecto no sobrescribe el destino. `overwrite: true` permite reemplazarlo.
 - Escribe a un archivo temporal en el mismo directorio, completa header, datos e
   índice, cierra el archivo y renombra el temporal al destino al finalizar.
@@ -199,8 +207,12 @@ posiciones numéricas de JavaScript.
 - `readRange` limita la memoria al rango solicitado y puede devolver menos
   registros al llegar al final del archivo.
 - `readBatches` procesa secuencialmente y libera cada bloque al avanzar.
+- `lowerBoundTime` lee el tramo desde el checkpoint en uno o varios bloques
+  contiguos; no emite una lectura posicional por cada fila examinada.
 - `readAt` y `readRange` validan índices negativos, fuera de rango y conteos no
   seguros antes de calcular offsets.
+- `readAt` está pensado para accesos puntuales; para recorrer datos se deben usar
+  `readRange` o `readBatches`.
 - Tras `close`, toda operación de lectura debe fallar con un error claro.
 - La librería no mantiene el dataset entero en RAM. El sistema operativo puede
   conservar páginas del archivo en su page cache.
@@ -236,6 +248,12 @@ La API devuelve errores descriptivos para, como mínimo:
 8. Un error durante la escritura no publica un archivo final parcial.
 9. Pruebas de cálculo de offsets y del índice para tamaños de dataset que
    representan cientos de gigabytes, sin necesitar crear esos archivos completos.
+10. Benchmarks separados de escritura secuencial, lectura secuencial, apertura
+    e índice temporal. Deben registrar throughput, latencia de búsqueda y memoria
+    máxima en el entorno de prueba; v1 no fija cifras de rendimiento universales.
+11. La memoria máxima del lector y del escritor debe permanecer acotada al crecer
+    el tamaño del dataset; el índice disperso es la única estructura proporcional
+    al número de registros.
 
 ## 10. Fuera de alcance de v1
 
