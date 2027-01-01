@@ -1,14 +1,29 @@
 import { resolve } from "node:path";
-import { BACKTEST_DATABASE_FILE, runBacktest } from "./src/backtest.ts";
+import {
+  BACKTEST_REPLAY_DIRECTORY,
+  runBacktest,
+} from "./src/backtest.ts";
+import { replayFilePath } from "./src/replayPersistence.ts";
 import { assertSerializableConfig } from "./src/indicators.ts";
 import type { BacktestConfig } from "./src/types.ts";
 
 const CONFIG_FILE = resolve(import.meta.dir, "config.json");
 
-export { calculateBacktest, runBacktest } from "./src/backtest.ts";
+export {
+  BACKTEST_REPLAY_DIRECTORY,
+  calculateBacktest,
+  runBacktest,
+} from "./src/backtest.ts";
+export {
+  DEFAULT_REPLAY_BATCH_BYTES,
+  listReplayBacktests,
+  persistReplayFile,
+  replayFilePath,
+  resolveReplayBatchBytes,
+  resolveReplayDirectory,
+} from "./src/replayPersistence.ts";
 export { readParquetCandles, validateCandles, hashFile } from "./src/dataset.ts";
 export { resampleCandles } from "./src/resample.ts";
-export { persistBacktest } from "./src/persistence.ts";
 export type * from "./src/types.ts";
 
 async function readConfig(): Promise<BacktestConfig> {
@@ -43,7 +58,7 @@ async function main(): Promise<void> {
     ),
     indicators: result.indicators.map(({ timeframe, id, version }) => ({ timeframe, id, version })),
     decisions: result.decisions.length,
-    database: BACKTEST_DATABASE_FILE,
+    replayFile: replayFilePath(BACKTEST_REPLAY_DIRECTORY, result.id),
   }, null, 2));
 }
 

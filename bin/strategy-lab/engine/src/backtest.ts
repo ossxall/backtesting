@@ -1,8 +1,11 @@
-import { resolve } from "node:path";
 import { canonicalJson, sha256 } from "./canonical.ts";
 import { hashFile, readParquetCandles } from "./dataset.ts";
 import { runIndicators, assertSerializableConfig, indicatorIdentity } from "./indicators.ts";
-import { persistBacktest } from "./persistence.ts";
+import {
+  persistReplayFile,
+  replayFilePath,
+  resolveReplayDirectory,
+} from "./replayPersistence.ts";
 import { resampleCandles } from "./resample.ts";
 import { evaluateStrategy, prepareStrategy, strategyIdentity } from "./strategy.ts";
 import { ENGINE_VERSION, PERSISTENCE_SCHEMA_VERSION } from "./constants.ts";
@@ -20,9 +23,7 @@ import {
 
 export { ENGINE_VERSION, PERSISTENCE_SCHEMA_VERSION } from "./constants.ts";
 
-export const BACKTEST_DATABASE_FILE = resolve(
-  process.env.BACKTEST_DATABASE_FILE ?? resolve(import.meta.dir, "../backtests.sqlite"),
-);
+export const BACKTEST_REPLAY_DIRECTORY = resolveReplayDirectory();
 
 export interface RunBacktestOptions {
   datasetPath: string;
@@ -30,6 +31,8 @@ export interface RunBacktestOptions {
   indicatorImplementations?: ReadonlyMap<string, IndicatorModule>;
   strategyImplementation?: StrategyImplementation;
   strategySourceHash?: string;
+  replayDirectory?: string;
+  replayBatchBytes?: number;
   onProgress?: (event: BacktestProgressEvent) => void;
 }
 
@@ -156,6 +159,13 @@ export async function calculateBacktest(options: RunBacktestOptions): Promise<Ba
 
 export async function runBacktest(options: RunBacktestOptions): Promise<BacktestResult> {
   const result = await calculateBacktest(options);
-  persistBacktest(BACKTEST_DATABASE_FILE, result);
+  const replayDirectory = resolveReplayDirectory(
+    options.replayDirectory,
+  );
+  await persistReplayFile(
+    result,
+    replayFilePath(replayDirectory, result.id),
+    { replayBatchBytes: options.replayBatchBytes },
+  );
   return result;
 }

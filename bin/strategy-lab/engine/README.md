@@ -3,7 +3,8 @@
 The engine reads a UTC 1-minute OHLCV Parquet dataset, rejects missing or
 non-consecutive minutes, derives complete UTC-aligned candles for the UI's
 supported timeframes, runs configured indicators and a strategy, and atomically
-stores complete results in SQLite. It does not execute orders.
+publishes each completed result as a single `replay.bin` file. The engine does
+not use SQLite or execute orders.
 
 ```sh
 bun install
@@ -31,8 +32,10 @@ isolated runner, Docker `runsc` runtime, pinned worker image, and API bearer tok
 are ready. Otherwise they fail closed with `503`; there is no local execution
 fallback. The runner consumes only job IDs from JetStream, launches one
 network-disabled, resource-limited worker container, validates its artifact, and
-persists the result. The UI polls job status and asks for a bearer token when
-needed. See [`infra/strategy-backtests.md`](../../../infra/strategy-backtests.md)
+publishes the resulting `replay.bin`. Private job inputs and compact status
+records are JSON files under `.jobs/`; completed backtest data lives only in
+`replays/<backtest-id>/replay.bin`. The UI polls job status and asks for a bearer
+token when needed. See [`infra/strategy-backtests.md`](../../../infra/strategy-backtests.md)
 and [`docs/improve.md`](../../../docs/improve.md) for deployment details. A
 request with no strategy and no indicators can still run synchronously and
 returns a compact result summary.
@@ -44,8 +47,11 @@ partial windows at the dataset boundaries are omitted. Daily windows are
 UTC-aligned and weekly candles start Monday at 00:00 UTC.
 
 The CLI reads its configuration from `config.json` in this directory and writes
-`backtests.sqlite` inside this directory. The required `dataset` value is a
-filename without a path or extension, read from `dataset/<name>.parquet`.
+`replays/<backtest-id>/replay.bin` inside this directory. Set
+`BACKTEST_REPLAY_DIRECTORY` to change the replay root. The pending writer batch
+target defaults to 1 GiB and can be changed with `BACKTEST_REPLAY_BATCH_BYTES`.
+The required `dataset` value is a filename without a path or extension, read
+from `dataset/<name>.parquet`.
 Only entries explicitly listed in `config.json` are loaded; omitted indicators
 and an omitted strategy is not run. Each configured id must match a module
 filename and its declared id. Indicator IDs are listed under each timeframe;
@@ -118,12 +124,12 @@ this engine does not simulate orders. Replay metadata includes the dataset hash
 and path, processed range, strategy identity/version, engine version, config,
 and persistence schema version.
 
-The replay API is separate from calculation:
+The replay cursor reads the generated binary file:
 
 ```ts
 import { openReplay } from "../replay/index.ts";
 
-const replay = openReplay("backtests.sqlite", backtestId);
-const firstFrame = replay.next();
-replay.close();
+const replay = await openReplay(`replays/${backtestId}/replay.bin`);
+const firstFrame = await replay.next();
+await replay.close();
 ```

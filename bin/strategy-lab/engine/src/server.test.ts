@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createApiServer, discoverDatasets } from "../server.ts";
+import { openReplay } from "../../../shared/replay-db/index.ts";
+import { persistReplayFile, replayFilePath } from "./replayPersistence.ts";
 import { sha256 } from "./canonical.ts";
 import type { HttpFetch } from "./backtestRequest.ts";
-import { persistBacktest } from "./persistence.ts";
 import { TIMEFRAMES, type BacktestResult } from "./types.ts";
 
 const temporaryDirectories: string[] = [];
@@ -177,8 +178,8 @@ describe("discoverDatasets", () => {
 
   test("lists persisted backtests without exposing their full configuration", async () => {
     const { root, datasetDir } = await createFixture();
-    const databasePath = join(root, "backtests.sqlite");
-    persistBacktest(databasePath, {
+    const replayDirectory = join(root, "replays");
+    const backtest: BacktestResult = {
       id: "c".repeat(64),
       createdAt: "2026-03-01T12:30:00.000Z",
       datasetPath: "/private/datasets/market-data.parquet",
@@ -187,12 +188,16 @@ describe("discoverDatasets", () => {
       candles: Object.fromEntries(TIMEFRAMES.map((timeframe) => [timeframe, []])),
       indicators: [],
       decisions: [],
-    });
+    };
+    await persistReplayFile(
+      backtest,
+      replayFilePath(replayDirectory, backtest.id),
+    );
     const server = createApiServer({
       port: 0,
       internalPort: 0,
       datasetDir,
-      backtestDatabasePath: databasePath,
+      replayDirectory,
     });
 
     try {
@@ -203,7 +208,7 @@ describe("discoverDatasets", () => {
       await expect(response.json()).resolves.toEqual({
         backtests: [{
           id: "c".repeat(64),
-          createdAt: "2026-03-01T12:30:00.000Z",
+          createdAt: expect.any(String),
           dataset: "market-data",
           status: "complete",
           candleCount: 0,
@@ -580,7 +585,7 @@ describe("discoverDatasets", () => {
   test("queues jobs and accepts runner calls only on the private listener", async () => {
     const { root, datasetDir } = await createFixture();
     await writeFile(join(datasetDir, "market-data.parquet"), "");
-    const databasePath = join(root, "backtests.sqlite");
+    const replayDirectory = join(root, "replays");
     const published: string[] = [];
     const infoLogs: string[] = [];
     const errorLogs: string[] = [];
@@ -593,7 +598,7 @@ describe("discoverDatasets", () => {
     const server = createApiServer({
       port: 0,
       datasetDir,
-      backtestDatabasePath: databasePath,
+      replayDirectory,
       jobsDirectory: join(root, "jobs"),
       internalPort: 0,
       runnerHealthUrl: "http://runner.test/health",
@@ -681,6 +686,18 @@ describe("discoverDatasets", () => {
         body: JSON.stringify(artifact),
       });
       expect(resultResponse.status).toBe(200);
+      const binaryReplay = await openReplay(
+        join(root, "replays", "c".repeat(64), "replay.bin"),
+      );
+      try {
+        expect(binaryReplay.length).toBe(0);
+        expect(binaryReplay.metadata).toMatchObject({
+          backtestId: "c".repeat(64),
+          dataset: "market-data",
+        });
+      } finally {
+        await binaryReplay.close();
+      }
       const loggedEvents = infoLogs.map((entry) => JSON.parse(entry) as Record<string, unknown>);
       expect(loggedEvents).toContainEqual(expect.objectContaining({
         service: "strategy-engine",

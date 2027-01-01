@@ -1,7 +1,19 @@
-import { mkdirSync } from "node:fs";
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { Database } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
+import {
+  chmod,
+  link,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+  type FileHandle,
+} from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import type { BacktestResult } from "./types.ts";
 import type { IndicatorOutputSchema } from "./outputSchema.ts";
 
@@ -50,33 +62,147 @@ export type JobSummary = {
   error?: string;
 };
 
-const TABLE = `
-CREATE TABLE IF NOT EXISTS backtest_jobs (
-  id TEXT PRIMARY KEY,
-  status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed')),
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  input_path TEXT NOT NULL,
-  result_json TEXT,
-  error TEXT
-);
-`;
+const INPUT_SUFFIX = ".input.json";
+const STATE_SUFFIX = ".job.json";
+const LOCK_STALE_MS = 60_000;
+const LOCK_ATTEMPTS = 100;
 
-function openJobsDatabase(path: string): Database {
-  const resolved = resolve(path);
-  mkdirSync(dirname(resolved), { recursive: true });
-  const db = new Database(resolved);
-  db.exec(TABLE);
-  return db;
+function isNodeError(error: unknown, code: string): boolean {
+  return typeof error === "object" && error !== null && "code" in error &&
+    (error as NodeJS.ErrnoException).code === code;
+}
+
+function statePath(directory: string, id: string): string {
+  if (!JOB_ID_PATTERN.test(id)) throw new TypeError("Invalid job ID.");
+  return join(directory, `${id}${STATE_SUFFIX}`);
 }
 
 function jobInputPath(directory: string, id: string): string {
   if (!JOB_ID_PATTERN.test(id)) throw new TypeError("Invalid job ID.");
-  return join(directory, `${id}.input.json`);
+  return join(directory, `${id}${INPUT_SUFFIX}`);
+}
+
+function lockPath(directory: string, id: string): string {
+  if (!JOB_ID_PATTERN.test(id)) throw new TypeError("Invalid job ID.");
+  return join(directory, `${id}.lock`);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseJobSummary(raw: string, id: string): JobSummary {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw) as unknown;
+  } catch {
+    throw new TypeError(`Stored job '${id}' contains invalid JSON.`);
+  }
+  if (
+    !isRecord(value) ||
+    value.jobId !== id ||
+    !["queued", "running", "completed", "failed"].includes(value.status as string) ||
+    typeof value.createdAt !== "string" ||
+    typeof value.updatedAt !== "string" ||
+    (value.error !== undefined && typeof value.error !== "string") ||
+    (value.result !== undefined && !isRecord(value.result))
+  ) {
+    throw new TypeError(`Stored job '${id}' has an invalid state record.`);
+  }
+  return value as unknown as JobSummary;
+}
+
+async function readState(directory: string, id: string): Promise<JobSummary | null> {
+  try {
+    return parseJobSummary(await readFile(statePath(directory, id), "utf8"), id);
+  } catch (error) {
+    if (isNodeError(error, "ENOENT")) return null;
+    throw error;
+  }
+}
+
+async function writeAtomicJson(
+  path: string,
+  value: unknown,
+  replaceExisting: boolean,
+): Promise<void> {
+  const temporaryPath = join(
+    dirname(path),
+    `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`,
+  );
+  await writeFile(temporaryPath, JSON.stringify(value), {
+    encoding: "utf8",
+    mode: 0o600,
+    flag: "wx",
+  });
+  let published = false;
+  try {
+    if (replaceExisting) {
+      await rename(temporaryPath, path);
+      published = true;
+    } else {
+      await link(temporaryPath, path);
+      published = true;
+      await unlink(temporaryPath).catch(() => {});
+    }
+  } catch (error) {
+    if (!published) await unlink(temporaryPath).catch(() => {});
+    if (!replaceExisting && isNodeError(error, "EEXIST")) {
+      throw new Error("Job ID already exists.");
+    }
+    throw error;
+  }
+}
+
+async function withJobLock<T>(
+  directory: string,
+  id: string,
+  action: () => Promise<T>,
+): Promise<T> {
+  const path = lockPath(directory, id);
+  let handle: FileHandle | undefined;
+  for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
+    try {
+      handle = await open(path, "wx", 0o600);
+      break;
+    } catch (error) {
+      if (!isNodeError(error, "EEXIST")) throw error;
+      try {
+        const lockStat = await stat(path);
+        if (Date.now() - lockStat.mtimeMs > LOCK_STALE_MS) {
+          await unlink(path);
+          continue;
+        }
+      } catch (statError) {
+        if (isNodeError(statError, "ENOENT")) continue;
+        throw statError;
+      }
+      await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 10));
+    }
+  }
+  if (!handle) throw new Error("Timed out waiting for the job state lock.");
+  try {
+    return await action();
+  } finally {
+    await handle.close();
+    await unlink(path).catch(() => {});
+  }
+}
+
+async function readJobInputFile(directory: string, id: string): Promise<JobInput> {
+  const path = jobInputPath(directory, id);
+  const raw = await readFile(path, "utf8");
+  if (Buffer.byteLength(raw) > MAX_JOB_INPUT_BYTES) {
+    throw new RangeError("Stored job input exceeds the size limit.");
+  }
+  try {
+    return JSON.parse(raw) as JobInput;
+  } catch {
+    throw new TypeError("Stored job input is invalid JSON.");
+  }
 }
 
 export async function createJob(
-  databasePath: string,
   jobsDirectory: string,
   id: string,
   input: JobInput,
@@ -89,195 +215,155 @@ export async function createJob(
   await mkdir(jobsDirectory, { recursive: true, mode: 0o700 });
   await chmod(jobsDirectory, 0o700);
   const inputPath = jobInputPath(jobsDirectory, id);
-  await writeFile(inputPath, body, { encoding: "utf8", mode: 0o600, flag: "wx" });
   const now = new Date().toISOString();
-  let db: Database | undefined;
+  const summary: JobSummary = { jobId: id, status: "queued", createdAt: now, updatedAt: now };
+  let inputCreated = false;
   try {
-    db = openJobsDatabase(databasePath);
-    db.query(`
-      INSERT INTO backtest_jobs (id, status, created_at, updated_at, input_path)
-      VALUES (?, 'queued', ?, ?, ?)
-    `).run(id, now, now, inputPath);
+    await writeFile(inputPath, body, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    inputCreated = true;
+    await writeAtomicJson(statePath(jobsDirectory, id), summary, false);
   } catch (error) {
-    await rm(inputPath, { force: true });
+    if (inputCreated) await rm(inputPath, { force: true });
     throw error;
-  } finally {
-    db?.close();
   }
-  return { jobId: id, status: "queued", createdAt: now, updatedAt: now };
+  return summary;
 }
 
-export function getJob(databasePath: string, id: string): JobSummary | null {
+export async function getJob(jobsDirectory: string, id: string): Promise<JobSummary | null> {
   if (!JOB_ID_PATTERN.test(id)) return null;
-  const db = openJobsDatabase(databasePath);
-  try {
-    const row = db.query(`
-      SELECT id, status, created_at AS createdAt, updated_at AS updatedAt, result_json AS resultJson, error
-      FROM backtest_jobs WHERE id = ?
-    `).get(id) as {
-      id: string;
-      status: JobStatus;
-      createdAt: string;
-      updatedAt: string;
-      resultJson: string | null;
-      error: string | null;
-    } | null;
-    if (!row) return null;
-    return {
-      jobId: row.id,
-      status: row.status,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-      ...(row.resultJson ? { result: JSON.parse(row.resultJson) as JobSummary["result"] } : {}),
-      ...(row.error ? { error: row.error } : {}),
-    };
-  } finally {
-    db.close();
-  }
+  return readState(jobsDirectory, id);
 }
 
 export async function claimJob(
-  databasePath: string,
+  jobsDirectory: string,
   id: string,
 ): Promise<JobInput | null> {
   if (!JOB_ID_PATTERN.test(id)) return null;
-  const db = openJobsDatabase(databasePath);
-  let inputPath: string | null = null;
-  try {
-    const claim = db.transaction(() => {
-      const row = db.query(
-        "SELECT status, input_path AS inputPath FROM backtest_jobs WHERE id = ?",
-      ).get(id) as { status: JobStatus; inputPath: string } | null;
-      if (!row || !["queued", "running"].includes(row.status)) return;
-      const updated = db.query(`
-        UPDATE backtest_jobs SET status = 'running', updated_at = ?
-        WHERE id = ? AND status IN ('queued', 'running')
-      `).run(new Date().toISOString(), id);
-      if (updated.changes === 1) inputPath = row.inputPath;
-    });
-    claim();
-  } finally {
-    db.close();
-  }
-  if (!inputPath) return null;
-  const raw = await readFile(inputPath, "utf8");
-  if (Buffer.byteLength(raw) > MAX_JOB_INPUT_BYTES) {
-    throw new RangeError("Stored job input exceeds the size limit.");
-  }
-  return JSON.parse(raw) as JobInput;
+  return withJobLock(jobsDirectory, id, async () => {
+    const state = await readState(jobsDirectory, id);
+    if (!state || !["queued", "running"].includes(state.status)) return null;
+    const input = await readJobInputFile(jobsDirectory, id);
+    await writeAtomicJson(statePath(jobsDirectory, id), {
+      ...state,
+      status: "running",
+      updatedAt: new Date().toISOString(),
+    }, true);
+    return input;
+  });
 }
 
-export async function readJobInput(databasePath: string, id: string): Promise<JobInput | null> {
+export async function readJobInput(jobsDirectory: string, id: string): Promise<JobInput | null> {
   if (!JOB_ID_PATTERN.test(id)) return null;
-  const db = openJobsDatabase(databasePath);
-  let inputPath: string | null = null;
+  const state = await readState(jobsDirectory, id);
+  if (!state || !["queued", "running"].includes(state.status)) return null;
   try {
-    const row = db.query(
-      "SELECT input_path AS inputPath FROM backtest_jobs WHERE id = ? AND status IN ('queued', 'running')",
-    ).get(id) as { inputPath: string } | null;
-    inputPath = row?.inputPath ?? null;
-  } finally {
-    db.close();
+    return await readJobInputFile(jobsDirectory, id);
+  } catch (error) {
+    if (isNodeError(error, "ENOENT")) return null;
+    throw error;
   }
-  if (!inputPath) return null;
-  const raw = await readFile(inputPath, "utf8");
-  if (Buffer.byteLength(raw) > MAX_JOB_INPUT_BYTES) {
-    throw new RangeError("Stored job input exceeds the size limit.");
-  }
-  return JSON.parse(raw) as JobInput;
 }
 
-export function countActiveJobs(databasePath: string): number {
-  const db = openJobsDatabase(databasePath);
+export async function countActiveJobs(jobsDirectory: string): Promise<number> {
+  let entries: string[];
   try {
-    const row = db.query(
-      "SELECT COUNT(*) AS count FROM backtest_jobs WHERE status IN ('queued', 'running')",
-    ).get() as { count: number };
-    return Number(row.count);
-  } finally {
-    db.close();
+    entries = await readdir(jobsDirectory);
+  } catch (error) {
+    if (isNodeError(error, "ENOENT")) return 0;
+    throw error;
   }
+  let active = 0;
+  for (const entry of entries) {
+    if (!entry.endsWith(STATE_SUFFIX)) continue;
+    const id = entry.slice(0, -STATE_SUFFIX.length);
+    if (!JOB_ID_PATTERN.test(id)) continue;
+    const state = await readState(jobsDirectory, id);
+    if (state && (state.status === "queued" || state.status === "running")) active += 1;
+  }
+  return active;
 }
 
 export async function expireStaleJobs(
-  databasePath: string,
   jobsDirectory: string,
   maxAgeMs = 24 * 60 * 60 * 1_000,
 ): Promise<number> {
-  const cutoff = new Date(Date.now() - maxAgeMs).toISOString();
-  const db = openJobsDatabase(databasePath);
-  let expired: string[] = [];
+  let entries: string[];
   try {
-    const expire = db.transaction(() => {
-      expired = (db.query(`
-        SELECT id FROM backtest_jobs
-        WHERE status IN ('queued', 'running') AND updated_at < ?
-      `).all(cutoff) as Array<{ id: string }>).map(({ id }) => id);
-      if (expired.length > 0) {
-        const update = db.query(`
-          UPDATE backtest_jobs
-          SET status = 'failed', updated_at = ?, error = 'Job expired after the retention window.'
-          WHERE id = ? AND status IN ('queued', 'running')
-        `);
-        const now = new Date().toISOString();
-        for (const id of expired) update.run(now, id);
-      }
-    });
-    expire();
-  } finally {
-    db.close();
+    entries = await readdir(jobsDirectory);
+  } catch (error) {
+    if (isNodeError(error, "ENOENT")) return 0;
+    throw error;
   }
-  await Promise.all(expired.map((id) => removeJobInput(jobsDirectory, id)));
-  return expired.length;
+  const cutoff = Date.now() - maxAgeMs;
+  let expired = 0;
+  for (const entry of entries) {
+    if (!entry.endsWith(STATE_SUFFIX)) continue;
+    const id = entry.slice(0, -STATE_SUFFIX.length);
+    if (!JOB_ID_PATTERN.test(id)) continue;
+    await withJobLock(jobsDirectory, id, async () => {
+      const state = await readState(jobsDirectory, id);
+      if (
+        !state ||
+        (state.status !== "queued" && state.status !== "running") ||
+        Date.parse(state.updatedAt) >= cutoff
+      ) {
+        return;
+      }
+      await writeAtomicJson(statePath(jobsDirectory, id), {
+        ...state,
+        status: "failed",
+        updatedAt: new Date().toISOString(),
+        error: "Job expired after the retention window.",
+      }, true);
+      await rm(jobInputPath(jobsDirectory, id), { force: true });
+      expired += 1;
+    });
+  }
+  return expired;
 }
 
-export async function finishJob(
-  databasePath: string,
+export async function completeJob(
+  jobsDirectory: string,
   id: string,
-  datasetPath: string,
-  result: BacktestResult,
+  summary: NonNullable<JobSummary["result"]>,
 ): Promise<JobSummary | null> {
   if (!JOB_ID_PATTERN.test(id)) return null;
-  const summary = summarizeResult(result);
-  const existing = getJob(databasePath, id);
-  if (!existing || existing.status === "failed") return existing;
-  if (existing.status === "completed") return existing;
-  const { persistBacktest } = await import("./persistence.ts");
-  persistBacktest(databasePath, { ...result, datasetPath });
-  const db = openJobsDatabase(databasePath);
-  try {
-    const finish = db.transaction(() => {
-      const row = db.query(
-        "SELECT status FROM backtest_jobs WHERE id = ?",
-      ).get(id) as { status: JobStatus } | null;
-      if (!row || row.status === "completed" || row.status === "failed") return false;
-      const now = new Date().toISOString();
-      db.query(`
-        UPDATE backtest_jobs SET status = 'completed', updated_at = ?, result_json = ?, error = NULL
-        WHERE id = ?
-      `).run(now, JSON.stringify(summary), id);
-      return true;
-    });
-    if (!finish()) return getJob(databasePath, id);
-  } finally {
-    db.close();
-  }
-  return getJob(databasePath, id);
+  return withJobLock(jobsDirectory, id, async () => {
+    const state = await readState(jobsDirectory, id);
+    if (!state) return null;
+    if (state.status === "completed" || state.status === "failed") return state;
+    const completed: JobSummary = {
+      jobId: id,
+      status: "completed",
+      createdAt: state.createdAt,
+      updatedAt: new Date().toISOString(),
+      result: summary,
+    };
+    await writeAtomicJson(statePath(jobsDirectory, id), completed, true);
+    return completed;
+  });
 }
 
-export function failJob(databasePath: string, id: string, message: string): JobSummary | null {
+export async function failJob(
+  jobsDirectory: string,
+  id: string,
+  message: string,
+): Promise<JobSummary | null> {
   if (!JOB_ID_PATTERN.test(id)) return null;
-  const safeMessage = message.slice(0, 500);
-  const db = openJobsDatabase(databasePath);
-  try {
-    db.query(`
-      UPDATE backtest_jobs SET status = 'failed', updated_at = ?, error = ?
-      WHERE id = ? AND status IN ('queued', 'running')
-    `).run(new Date().toISOString(), safeMessage, id);
-  } finally {
-    db.close();
-  }
-  return getJob(databasePath, id);
+  return withJobLock(jobsDirectory, id, async () => {
+    const state = await readState(jobsDirectory, id);
+    if (!state) return null;
+    if (state.status === "completed" || state.status === "failed") return state;
+    const failed: JobSummary = {
+      jobId: id,
+      status: "failed",
+      createdAt: state.createdAt,
+      updatedAt: new Date().toISOString(),
+      error: message.slice(0, 500),
+    };
+    await writeAtomicJson(statePath(jobsDirectory, id), failed, true);
+    return failed;
+  });
 }
 
 export async function removeJobInput(jobsDirectory: string, id: string): Promise<void> {

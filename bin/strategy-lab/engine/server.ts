@@ -3,7 +3,7 @@ import { gunzipSync } from "node:zlib";
 import { readdir } from "node:fs/promises";
 import { extname, basename, join, resolve } from "node:path";
 import { connect, StringCodec, type NatsConnection } from "nats";
-import { BACKTEST_DATABASE_FILE, runBacktest } from "./src/backtest.ts";
+import { runBacktest } from "./src/backtest.ts";
 import {
   BacktestRequestError,
   type HttpFetch,
@@ -26,7 +26,12 @@ import {
   type Candle,
   type Timeframe,
 } from "./src/types.ts";
-import { listPersistedBacktests } from "./src/persistence.ts";
+import {
+  listReplayBacktests,
+  persistReplayFile,
+  replayFilePath,
+  resolveReplayDirectory,
+} from "./src/replayPersistence.ts";
 import {
   MAX_DECISION_TOTAL_BYTES,
   MAX_DECISION_VALUE_BYTES,
@@ -47,7 +52,6 @@ import {
   createJob,
   expireStaleJobs,
   failJob,
-  finishJob,
   getJob,
   JOB_ID_PATTERN,
   MAX_JOB_INPUT_BYTES,
@@ -55,6 +59,8 @@ import {
   MAX_JOB_RESULT_EXPANDED_BYTES,
   readJobInput,
   removeJobInput,
+  completeJob,
+  summarizeResult,
   type JobInput,
 } from "./src/jobs.ts";
 
@@ -121,9 +127,15 @@ type ApiServerOptions = {
   port?: number;
   datasetDir?: string;
   indicatorsServiceUrl?: string;
-  backtestDatabasePath?: string;
   fetch?: HttpFetch;
-  runBacktest?: (options: { datasetPath: string; config: BacktestConfig }) => Promise<BacktestResult>;
+  runBacktest?: (options: {
+    datasetPath: string;
+    config: BacktestConfig;
+    replayDirectory?: string;
+    replayBatchBytes?: number;
+  }) => Promise<BacktestResult>;
+  replayDirectory?: string;
+  replayBatchBytes?: number;
   jobsDirectory?: string;
   internalPort?: number;
   runnerHealthUrl?: string;
@@ -201,7 +213,7 @@ export function createApiServer(options: ApiServerOptions = {}) {
     options.indicatorsServiceUrl ??
     process.env.INDICATORS_SERVICE_URL ??
     DEFAULT_INDICATORS_SERVICE_URL;
-  const backtestDatabasePath = options.backtestDatabasePath ?? BACKTEST_DATABASE_FILE;
+  const replayDirectory = resolveReplayDirectory(options.replayDirectory);
   const jobsDirectory = options.jobsDirectory ?? process.env.BACKTEST_JOBS_DIR ?? DEFAULT_JOBS_DIR;
   const runnerHealthUrl = options.runnerHealthUrl ??
     process.env.BACKTEST_RUNNER_HEALTH_URL ?? "http://127.0.0.1:8789/health";
@@ -329,7 +341,7 @@ export function createApiServer(options: ApiServerOptions = {}) {
       if (pathname === BACKTESTS_PATH) {
         if (request.method === "GET") {
           try {
-            return Response.json({ backtests: listPersistedBacktests(backtestDatabasePath) }, {
+            return Response.json({ backtests: await listReplayBacktests(replayDirectory) }, {
               headers: { "Cache-Control": "no-store" },
             });
           } catch (error) {
@@ -402,8 +414,8 @@ export function createApiServer(options: ApiServerOptions = {}) {
                 503,
               );
             }
-            await expireStaleJobs(backtestDatabasePath, jobsDirectory);
-            if (countActiveJobs(backtestDatabasePath) >= JOBS_MAX_IN_FLIGHT) {
+            await expireStaleJobs(jobsDirectory);
+            if (await countActiveJobs(jobsDirectory) >= JOBS_MAX_IN_FLIGHT) {
               throw new BacktestRequestError("Backtest queue is full. Try again later.", 429);
             }
 
@@ -419,7 +431,7 @@ export function createApiServer(options: ApiServerOptions = {}) {
             if (inputSize > MAX_JOB_INPUT_BYTES) {
               throw new BacktestRequestError("Resolved contracts exceed the aggregate size limit.", 413);
             }
-            await createJob(backtestDatabasePath, jobsDirectory, jobId, input);
+            await createJob(jobsDirectory, jobId, input);
             log("info", "backtest_job_queued", {
               requestId,
               jobId,
@@ -427,7 +439,7 @@ export function createApiServer(options: ApiServerOptions = {}) {
               strategyEnabled: Boolean(input.strategy),
               indicatorCount: Object.values(input.indicators).reduce((count, ids) => count + ids.length, 0),
               inputBytes: inputSize,
-              queueDepth: countActiveJobs(backtestDatabasePath),
+              queueDepth: await countActiveJobs(jobsDirectory),
             });
             const publishStartedAt = performance.now();
             try {
@@ -438,7 +450,7 @@ export function createApiServer(options: ApiServerOptions = {}) {
                 durationMs: durationSince(publishStartedAt),
               });
             } catch (error) {
-              failJob(backtestDatabasePath, jobId, "Unable to publish the backtest job.");
+              await failJob(jobsDirectory, jobId, "Unable to publish the backtest job.");
               await removeJobInput(jobsDirectory, jobId);
               log("error", "backtest_job_publish_failed", {
                 requestId,
@@ -472,6 +484,8 @@ export function createApiServer(options: ApiServerOptions = {}) {
           const result = await (options.runBacktest ?? runBacktest)({
             datasetPath: resolve(datasetDir, `${backtestRequest.dataset}.parquet`),
             config,
+            replayDirectory,
+            replayBatchBytes: options.replayBatchBytes,
           });
           log("info", "backtest_sync_completed", {
             requestId,
@@ -540,8 +554,8 @@ export function createApiServer(options: ApiServerOptions = {}) {
         }
         const jobId = jobMatch[1]!;
         if (!JOB_ID_PATTERN.test(jobId)) return Response.json({ error: "Not found" }, { status: 404 });
-        await expireStaleJobs(backtestDatabasePath, jobsDirectory);
-        const job = getJob(backtestDatabasePath, jobId);
+        await expireStaleJobs(jobsDirectory);
+        const job = await getJob(jobsDirectory, jobId);
         if (!job) return Response.json({ error: "Not found" }, { status: 404 });
         if (jobMatch[2] === "result") {
           if (job.status !== "completed") {
@@ -589,7 +603,7 @@ export function createApiServer(options: ApiServerOptions = {}) {
       const actionStartedAt = performance.now();
       try {
         if (action === "claim" && request.method === "POST") {
-          const input = await claimJob(backtestDatabasePath, jobId);
+          const input = await claimJob(jobsDirectory, jobId);
           if (!input) {
             log("warn", "backtest_job_claim_rejected", {
               jobId,
@@ -649,12 +663,13 @@ export function createApiServer(options: ApiServerOptions = {}) {
             ...(expandedBytes !== undefined ? { expandedBytes } : {}),
             durationMs: durationSince(actionStartedAt),
           });
-          const input = await readJobInput(backtestDatabasePath, jobId);
+          const input = await readJobInput(jobsDirectory, jobId);
           if (!input) return Response.json({ error: "Job is not running." }, { status: 409 });
           const datasetPath = resolve(datasetDir, `${input.dataset}.parquet`);
           const datasetLoadStartedAt = performance.now();
           const datasetHash = await hashFile(datasetPath);
-          const candles = await (options.loadCandles ?? loadDatasetCandles)(datasetPath);
+          let candles: Record<Timeframe, Candle[]> | undefined =
+            await (options.loadCandles ?? loadDatasetCandles)(datasetPath);
           if (await hashFile(datasetPath) !== datasetHash) {
             throw new TypeError("The authorized dataset changed while the artifact was being validated.");
           }
@@ -666,18 +681,39 @@ export function createApiServer(options: ApiServerOptions = {}) {
             durationMs: durationSince(datasetLoadStartedAt),
           });
           const validationStartedAt = performance.now();
-          const result = validateWorkerResult(value, input, datasetHash, datasetPath, candles);
+          let result: BacktestResult | undefined =
+            validateWorkerResult(value, input, datasetHash, datasetPath, candles);
           const validationDurationMs = durationSince(validationStartedAt);
+          const resultSummary = summarizeResult(result);
+          const resultId = result.id;
+          const replayStartedAt = performance.now();
+          const replayInfo = await persistReplayFile(
+            result,
+            replayFilePath(replayDirectory, resultId),
+            { replayBatchBytes: options.replayBatchBytes },
+          );
+          log("info", "backtest_job_replay_persisted", {
+            jobId,
+            frameCount: replayInfo.frameCount,
+            fileSizeBytes: replayInfo.fileSizeBytes,
+            durationMs: durationSince(replayStartedAt),
+          });
+          result = undefined;
+          candles = undefined;
+          value = undefined;
           const persistenceStartedAt = performance.now();
-          const job = await finishJob(backtestDatabasePath, jobId, datasetPath, result);
+          const job = await completeJob(jobsDirectory, jobId, resultSummary);
           if (!job) return Response.json({ error: "Job not found." }, { status: 404 });
+          if (job.status !== "completed") {
+            return Response.json({ error: "Job is not running." }, { status: 409 });
+          }
           await removeJobInput(jobsDirectory, jobId);
           log("info", "backtest_job_result_accepted", {
             jobId,
             artifactBytes: expandedBytes,
             compressedBytes,
-            indicatorCount: result.indicators.length,
-            decisionCount: result.decisions.length,
+            indicatorCount: resultSummary.indicators.length,
+            decisionCount: resultSummary.decisions,
             validationDurationMs,
             persistenceDurationMs: durationSince(persistenceStartedAt),
             totalDurationMs: durationSince(actionStartedAt),
@@ -689,7 +725,7 @@ export function createApiServer(options: ApiServerOptions = {}) {
           const message = isRecord(value) && typeof value.error === "string"
             ? value.error
             : "Worker failed.";
-          const job = failJob(backtestDatabasePath, jobId, message);
+          const job = await failJob(jobsDirectory, jobId, message);
           if (!job) return Response.json({ error: "Job not found." }, { status: 404 });
           await removeJobInput(jobsDirectory, jobId);
           log("error", "backtest_job_failure_recorded", {
