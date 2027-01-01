@@ -180,7 +180,11 @@ Do not introduce a different formula, initialization strategy, smoothing method,
 
 ### 6. Pseudocode
 
-Include pseudocode whenever required by the rules above. Use language-neutral code blocks. Show initialization, warm-up, indexing, invalid-data behavior, and all state transitions. If no pseudocode is needed, state why the formulas are sufficient.
+Include language-neutral pseudocode for both the standard calculation and the incremental `Bar` event lifecycle. The incremental pseudocode is required even when no additional numeric state is needed; in that case, show the minimal event-to-output logic and state that no additional state is required.
+
+For the incremental lifecycle, show initialization and the first bar, how a repeated `T` replaces the forming bar's provisional result using committed state, and how a newer `T` commits the previous forming bar before processing the new one. Include applicable warm-up, reset, invalid-data, out-of-order/replay, and retroactive-output behavior. Make clear how each transition preserves the standard calculation's output alignment, nulls, and parity. Do not invent runtime APIs or storage mechanisms.
+
+Show initialization, warm-up, indexing, invalid-data behavior, and all state transitions in both calculations as applicable. Pseudocode must use explicit variable names and 0-based indexing; state whether range endpoints are inclusive. If a calculation has no meaningful pseudocode beyond a direct formula, state why, but do not omit the incremental event-to-output logic.
 
 ### 7. Behavioral Rules and Edge Cases
 
@@ -272,7 +276,7 @@ State only implementation-relevant facts not already clear from the specificatio
 - [ ] Every output has a defined meaning, type, alignment, null behavior, and warm-up condition.
 - [ ] The incremental `Bar` event lifecycle is described, including forming-bar revisions, and parity with the standard calculation is required after every event.
 - [ ] The spec explicitly lists testable properties, with preconditions, assertions, and tolerances, and covers every output attribute.
-- [ ] Formula and initialization are precise; required pseudocode has no undefined variables or ambiguous indexing.
+- [ ] Formula and initialization are precise; pseudocode covers the standard calculation and incremental `Bar` event lifecycle without undefined variables or ambiguous indexing.
 - [ ] No-lookahead behavior is specified; confirmation delay and repainting are described when applicable.
 - [ ] Invalid and non-finite input behavior is explicit; no value is silently coerced to zero.
 - [ ] Every indicator has at least one fully specified visible visual primitive; any plotted output has an explicit visual binding, while unplotted outputs remain calculation-only; no closed primitive catalog was assumed.
