@@ -18,6 +18,7 @@ use reqwest::{RequestBuilder, Response};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     env,
     time::{Duration, Instant},
 };
@@ -456,7 +457,7 @@ async fn read_streaming_chat_response(
     let mut decoder = ChatSseDecoder::default();
     let mut completion = StreamedChatCompletion::default();
     let mut response_bytes = 0usize;
-    let mut done = false;
+    let mut saw_done_marker = false;
 
     while let Some(chunk) = stream.next().await {
         let chunk = match chunk {
@@ -478,24 +479,25 @@ async fn read_streaming_chat_response(
             bail!("the AI provider response exceeds the allowed size");
         }
 
-        for data in decoder.push(&chunk).with_context(|| {
+        for event in decoder.push(&chunk).with_context(|| {
             format!("invalid streaming response from {provider_name} during {phase}")
         })? {
-            if completion.apply_data(&data)? {
-                done = true;
+            if completion.apply_sse_data(event.name.as_deref(), &event.data)? {
+                saw_done_marker = true;
                 break;
             }
         }
-        if done {
+        if saw_done_marker {
             break;
         }
     }
 
-    if !done {
-        for data in decoder.finish().with_context(|| {
+    if !saw_done_marker {
+        for event in decoder.finish().with_context(|| {
             format!("invalid streaming response from {provider_name} during {phase}")
         })? {
-            if completion.apply_data(&data)? {
+            if completion.apply_sse_data(event.name.as_deref(), &event.data)? {
+                saw_done_marker = true;
                 break;
             }
         }
@@ -511,11 +513,19 @@ async fn read_streaming_chat_response(
             .as_ref()
             .map(describe_usage)
             .unwrap_or_else(|| "missing".to_owned());
+        let termination = if saw_done_marker { "done" } else { "eof" };
+        let diagnostic = format!(
+            "termination={termination}, {}, {}",
+            decoder.diagnostics.summary(),
+            completion.diagnostics.summary(&usage)
+        );
         eprintln!(
-            "[indicator-agent] {provider_name} streaming response had no usable text: {phase} (elapsed={:.1}s, response_bytes={response_bytes}, usage={usage})",
+            "[indicator-agent] {provider_name} streaming response had no usable text: {phase} (elapsed={:.1}s, response_bytes={response_bytes}, {diagnostic})",
             started.elapsed().as_secs_f64()
         );
-        bail!("{provider_name} returned a streaming response without text content during {phase}");
+        bail!(
+            "{provider_name} returned a streaming response without text content during {phase} ({diagnostic})"
+        );
     }
     if completion.finish_reason.as_deref() == Some("length") {
         eprintln!(
@@ -534,8 +544,9 @@ async fn read_streaming_chat_response(
         .as_ref()
         .map(describe_usage)
         .unwrap_or_else(|| "missing".to_owned());
+    let termination = if saw_done_marker { "done" } else { "eof" };
     eprintln!(
-        "[indicator-agent] {provider_name} streaming request completed: {phase} (choices={}, finish_reason={finish_reason}, content={} characters, elapsed={:.1}s, usage={usage})",
+        "[indicator-agent] {provider_name} streaming request completed: {phase} (termination={termination}, choices={}, finish_reason={finish_reason}, content={} characters, elapsed={:.1}s, usage={usage})",
         completion.choices,
         completion.content.chars().count(),
         started.elapsed().as_secs_f64()
@@ -547,10 +558,38 @@ async fn read_streaming_chat_response(
 struct ChatSseDecoder {
     pending_line: Vec<u8>,
     data_lines: Vec<String>,
+    event_name: Option<String>,
+    diagnostics: SseDiagnostics,
+}
+
+#[derive(Default)]
+struct SseDiagnostics {
+    frames: usize,
+    data_frames: usize,
+    frames_without_data: usize,
+    event_names: BTreeSet<String>,
+}
+
+impl SseDiagnostics {
+    fn summary(&self) -> String {
+        format!(
+            "sse_frames={}, sse_data_frames={}, sse_frames_without_data={}, sse_event_names={}",
+            self.frames,
+            self.data_frames,
+            self.frames_without_data,
+            format_diagnostic_labels(&self.event_names)
+        )
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ChatSseEvent {
+    name: Option<String>,
+    data: String,
 }
 
 impl ChatSseDecoder {
-    fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>> {
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<ChatSseEvent>> {
         let mut events = Vec::new();
         let mut line_start = 0;
         for (index, byte) in bytes.iter().enumerate() {
@@ -568,7 +607,7 @@ impl ChatSseDecoder {
         Ok(events)
     }
 
-    fn finish(&mut self) -> Result<Vec<String>> {
+    fn finish(&mut self) -> Result<Vec<ChatSseEvent>> {
         let mut events = Vec::new();
         if !self.pending_line.is_empty() {
             self.consume_line(&mut events)?;
@@ -577,7 +616,7 @@ impl ChatSseDecoder {
         Ok(events)
     }
 
-    fn consume_line(&mut self, events: &mut Vec<String>) -> Result<()> {
+    fn consume_line(&mut self, events: &mut Vec<ChatSseEvent>) -> Result<()> {
         if self.pending_line.last() == Some(&b'\r') {
             self.pending_line.pop();
         }
@@ -591,16 +630,31 @@ impl ChatSseDecoder {
             });
             if field == "data" {
                 self.data_lines.push(value.to_owned());
+            } else if field == "event" {
+                self.event_name = Some(value.to_owned());
             }
         }
         self.pending_line.clear();
         Ok(())
     }
 
-    fn dispatch_event(&mut self, events: &mut Vec<String>) {
+    fn dispatch_event(&mut self, events: &mut Vec<ChatSseEvent>) {
+        let name = self.event_name.take();
         if !self.data_lines.is_empty() {
-            events.push(self.data_lines.join("\n"));
+            self.diagnostics.frames += 1;
+            self.diagnostics.data_frames += 1;
+            if let Some(name) = name.as_deref() {
+                record_diagnostic_label(&mut self.diagnostics.event_names, name);
+            }
+            events.push(ChatSseEvent {
+                name,
+                data: self.data_lines.join("\n"),
+            });
             self.data_lines.clear();
+        } else if let Some(name) = name {
+            self.diagnostics.frames += 1;
+            self.diagnostics.frames_without_data += 1;
+            record_diagnostic_label(&mut self.diagnostics.event_names, &name);
         }
     }
 }
@@ -611,16 +665,56 @@ struct StreamedChatCompletion {
     finish_reason: Option<String>,
     choices: usize,
     usage: Option<Value>,
+    diagnostics: StreamPayloadDiagnostics,
+}
+
+#[derive(Default)]
+struct StreamPayloadDiagnostics {
+    top_level_keys: BTreeSet<String>,
+    choices_events: usize,
+    delta_events: usize,
+    delta_keys: BTreeSet<String>,
+    content_types: BTreeSet<String>,
+    content_chunks: usize,
+    content_characters: usize,
+    reasoning_fields: usize,
+    reasoning_characters: usize,
+    finish_reasons: BTreeSet<String>,
+    usage_seen: bool,
+}
+
+impl StreamPayloadDiagnostics {
+    fn summary(&self, usage: &str) -> String {
+        format!(
+            "top_level_keys={}, choices_events={}, delta_events={}, delta_keys={}, content_types={}, content_chunks={}, content_chars={}, reasoning_fields={}, reasoning_chars={}, finish_reasons={}, usage_seen={}, usage={usage}",
+            format_diagnostic_labels(&self.top_level_keys),
+            self.choices_events,
+            self.delta_events,
+            format_diagnostic_labels(&self.delta_keys),
+            format_diagnostic_labels(&self.content_types),
+            self.content_chunks,
+            self.content_characters,
+            self.reasoning_fields,
+            self.reasoning_characters,
+            format_diagnostic_labels(&self.finish_reasons),
+            self.usage_seen
+        )
+    }
 }
 
 impl StreamedChatCompletion {
     fn apply_data(&mut self, data: &str) -> Result<bool> {
+        self.apply_sse_data(None, data)
+    }
+
+    fn apply_sse_data(&mut self, event_name: Option<&str>, data: &str) -> Result<bool> {
         if data.trim() == "[DONE]" {
             return Ok(true);
         }
         let event: Value =
             serde_json::from_str(data).context("the AI provider sent invalid streaming JSON")?;
-        if event.get("error").is_some_and(|error| !error.is_null()) {
+        self.diagnostics.record_event(&event);
+        if is_streaming_error(event_name, &event) {
             bail!(
                 "the AI provider returned a streaming error: {}",
                 describe_http_error(&event)
@@ -629,22 +723,125 @@ impl StreamedChatCompletion {
 
         if let Some(choices) = event.get("choices").and_then(Value::as_array) {
             self.choices = self.choices.max(choices.len());
+            self.diagnostics.choices_events += 1;
             for choice in choices {
-                if let Some(delta) = choice.get("delta")
-                    && let Some(text) = extract_delta_content(delta)
-                {
-                    self.content.push_str(&text);
+                if let Some(delta) = choice.get("delta").filter(|delta| delta.is_object()) {
+                    self.diagnostics.record_delta(delta);
+                    if let Some(text) = extract_delta_content(delta) {
+                        self.content.push_str(&text);
+                    }
                 }
                 if let Some(finish_reason) = choice.get("finish_reason").and_then(Value::as_str) {
                     self.finish_reason = Some(finish_reason.to_owned());
+                    record_diagnostic_label(&mut self.diagnostics.finish_reasons, finish_reason);
                 }
             }
         }
         if let Some(usage) = event.get("usage").filter(|usage| !usage.is_null()) {
             self.usage = Some(usage.clone());
+            self.diagnostics.usage_seen = true;
         }
         Ok(false)
     }
+}
+
+impl StreamPayloadDiagnostics {
+    fn record_event(&mut self, event: &Value) {
+        if let Some(object) = event.as_object() {
+            for key in object.keys() {
+                record_diagnostic_label(&mut self.top_level_keys, key);
+            }
+        }
+    }
+
+    fn record_delta(&mut self, delta: &Value) {
+        self.delta_events += 1;
+        if let Some(object) = delta.as_object() {
+            for key in object.keys() {
+                record_diagnostic_label(&mut self.delta_keys, key);
+            }
+        }
+
+        match delta.get("content") {
+            Some(content) => {
+                record_diagnostic_label(&mut self.content_types, json_value_type(content));
+                if let Some(characters) = delta_content_character_count(delta) {
+                    self.content_chunks += 1;
+                    self.content_characters += characters;
+                }
+            }
+            None => {
+                record_diagnostic_label(&mut self.content_types, "missing");
+            }
+        }
+
+        for key in ["reasoning_content", "reasoning", "thinking", "analysis"] {
+            if let Some(value) = delta.get(key) {
+                self.reasoning_fields += 1;
+                self.reasoning_characters += text_character_count(value);
+            }
+        }
+    }
+}
+
+const MAX_DIAGNOSTIC_LABELS: usize = 12;
+const MAX_DIAGNOSTIC_LABEL_LENGTH: usize = 48;
+
+fn record_diagnostic_label(labels: &mut BTreeSet<String>, value: &str) {
+    if labels.len() >= MAX_DIAGNOSTIC_LABELS {
+        return;
+    }
+    let label = value
+        .chars()
+        .take(MAX_DIAGNOSTIC_LABEL_LENGTH)
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | ':')
+        })
+        .collect::<String>();
+    if !label.is_empty() {
+        labels.insert(label);
+    }
+}
+
+fn format_diagnostic_labels(labels: &BTreeSet<String>) -> String {
+    format!("[{}]", labels.iter().cloned().collect::<Vec<_>>().join(","))
+}
+
+fn json_value_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn text_character_count(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.chars().count(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .map(|text| text.chars().count())
+            .sum(),
+        _ => 0,
+    }
+}
+
+fn is_streaming_error(event_name: Option<&str>, event: &Value) -> bool {
+    event.get("error").is_some_and(|error| !error.is_null())
+        || event_name.is_some_and(|name| {
+            name.eq_ignore_ascii_case("error") || name.to_ascii_lowercase().ends_with(".error")
+        })
+        || event
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|event_type| {
+                event_type.eq_ignore_ascii_case("error")
+                    || event_type.to_ascii_lowercase().ends_with(".error")
+            })
 }
 
 fn extract_delta_content(delta: &Value) -> Option<String> {
@@ -659,6 +856,26 @@ fn extract_delta_content(delta: &Value) -> Option<String> {
         _ => return None,
     };
     (!text.is_empty()).then_some(text)
+}
+
+fn delta_content_character_count(delta: &Value) -> Option<usize> {
+    let content = delta.get("content")?;
+    let characters = match content {
+        Value::String(text) => text.chars().count(),
+        Value::Array(parts) => {
+            let text_parts = parts
+                .iter()
+                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>();
+            text_parts
+                .iter()
+                .map(|text| text.chars().count())
+                .sum::<usize>()
+                .saturating_add(text_parts.len().saturating_sub(1))
+        }
+        _ => return None,
+    };
+    (characters > 0).then_some(characters)
 }
 
 async fn describe_http_error_body(response: &mut reqwest::Response) -> String {
@@ -972,7 +1189,9 @@ mod tests {
 
         let mut done = false;
         for event in events {
-            done |= completion.apply_data(&event).unwrap();
+            done |= completion
+                .apply_sse_data(event.name.as_deref(), &event.data)
+                .unwrap();
         }
 
         assert!(done);
@@ -980,6 +1199,9 @@ mod tests {
         assert_eq!(completion.finish_reason.as_deref(), Some("stop"));
         assert_eq!(completion.choices, 1);
         assert_eq!(completion.usage.as_ref().unwrap()["total_tokens"], 16);
+        assert_eq!(completion.diagnostics.content_chunks, 2);
+        assert_eq!(completion.diagnostics.content_characters, 5);
+        assert_eq!(decoder.diagnostics.data_frames, 4);
         assert!(decoder.finish().unwrap().is_empty());
     }
 
@@ -995,7 +1217,34 @@ mod tests {
         );
         assert_eq!(
             decoder.finish().unwrap(),
-            vec![r#"{"choices":[{"delta":{"content":"complete"}}]}"#]
+            vec![ChatSseEvent {
+                name: None,
+                data: r#"{"choices":[{"delta":{"content":"complete"}}]}"#.to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn sse_decoder_tracks_event_names_and_frames_without_data() {
+        let mut decoder = ChatSseDecoder::default();
+
+        let events = decoder
+            .push(
+                b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\"}\n\nevent: heartbeat\n\n",
+            )
+            .unwrap();
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].name.as_deref(),
+            Some("response.output_text.delta")
+        );
+        assert_eq!(decoder.diagnostics.frames, 2);
+        assert_eq!(decoder.diagnostics.data_frames, 1);
+        assert_eq!(decoder.diagnostics.frames_without_data, 1);
+        assert_eq!(
+            format_diagnostic_labels(&decoder.diagnostics.event_names),
+            "[heartbeat,response.output_text.delta]"
         );
     }
 
@@ -1011,11 +1260,40 @@ mod tests {
         );
         assert!(
             completion
+                .apply_sse_data(Some("error"), r#"{"message":"upstream failed"}"#)
+                .unwrap_err()
+                .to_string()
+                .contains("upstream failed")
+        );
+        assert!(
+            completion
                 .apply_data("not-json")
                 .unwrap_err()
                 .to_string()
                 .contains("invalid streaming JSON")
         );
+    }
+
+    #[test]
+    fn empty_stream_diagnostic_reports_shape_without_logging_response_text() {
+        let mut completion = StreamedChatCompletion::default();
+        completion
+            .apply_data(
+                r#"{"type":"chunk","choices":[{"delta":{"reasoning_content":"private thought","content":null,"analysis":"hidden"},"finish_reason":"stop"}]}"#,
+            )
+            .unwrap();
+
+        let diagnostic = completion.diagnostics.summary("missing");
+
+        assert!(diagnostic.contains("top_level_keys=[choices,type]"));
+        assert!(diagnostic.contains("delta_keys=[analysis,content,reasoning_content]"));
+        assert!(diagnostic.contains("content_types=[null]"));
+        assert!(diagnostic.contains("content_chunks=0"));
+        assert!(diagnostic.contains("reasoning_fields=2"));
+        assert!(diagnostic.contains("reasoning_chars=21"));
+        assert!(diagnostic.contains("finish_reasons=[stop]"));
+        assert!(!diagnostic.contains("private thought"));
+        assert!(!diagnostic.contains("hidden"));
     }
 
     #[test]
