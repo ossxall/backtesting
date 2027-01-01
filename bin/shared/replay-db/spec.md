@@ -29,8 +29,9 @@ de construir `ReplayFrame` y entregarlos al writer.
 const writer = await createReplayWriter(path, metadata);
 
 try {
-  for await (const frame of frames) {
-    await writer.append(frame);
+  for await (const frames of frameBatches) {
+    await writer.appendBatch(frames);
+    // El productor libera este lote antes de entregar el siguiente.
   }
   await writer.finalize();
 } catch (error) {
@@ -56,6 +57,7 @@ createReplayWriter(
 
 interface ReplayWriter {
   append(frame: ReplayFrame): Promise<void>;
+  appendBatch(frames: Iterable<ReplayFrame>): Promise<void>;
   finalize(): Promise<ReplayFileInfo>;
   abort(): Promise<void>;
 }
@@ -79,6 +81,32 @@ interface ReplayCursor {
 La API de disco es asíncrona. En v1, cada instancia abierta representa un
 cursor independiente. Se puede abrir el mismo archivo más de una vez para
 mantener cursores independientes.
+
+### Lotes del engine y memoria
+
+El engine acumula frames en un lote de hasta aproximadamente `1 GiB` de datos
+pendientes. Al alcanzar el umbral, llama y espera `appendBatch(frames)`. Cuando
+la llamada termina correctamente, el engine libera las referencias del lote y
+continúa acumulando el siguiente. Al terminar el backtest, escribe el lote
+restante y llama a `finalize()`.
+
+`1 GiB` es el valor predeterminado del objetivo, no un límite fijo. El engine
+debe permitir configurarlo mediante `replayBatchBytes` en las opciones de
+ejecución y, en despliegues que usen variables de entorno, mediante
+`BACKTEST_REPLAY_BATCH_BYTES`. Precedencia: opción explícita, variable de
+entorno, valor predeterminado `1_073_741_824` bytes. El valor debe ser un entero
+seguro positivo.
+
+El objetivo se mide en bytes estimados del payload serializado, no en una
+medición exacta del RSS de JavaScript. El engine vacía el lote al alcanzar el
+objetivo; un frame individual mayor puede enviarse como lote por sí solo y
+superarlo. La biblioteca debe consumir el iterable del lote en orden y no
+conservar sus frames una vez resuelta la llamada.
+
+Los lotes se añaden al mismo archivo temporal abierto por el writer; no se crea
+un archivo por lote. El writer usa un buffer de I/O pequeño y acotado: el límite
+de `1 GiB` pertenece al lote del engine, no al buffer de escritura de la
+biblioteca. La publicación del archivo final ocurre una sola vez, al terminar.
 
 ## Semántica del cursor
 
@@ -199,9 +227,12 @@ igual al offset posterior a la metadata.
 
 - El writer crea un temporal único junto al destino y reserva espacio para el
   header.
-- Escribe metadata una vez y frames en orden. Mantiene un buffer de escritura
-  acotado y lo vacía por lotes; `append()` proporciona backpressure y no permite
-  reordenar frames.
+- Escribe metadata una vez y añade frames o lotes de frames en orden al mismo
+  temporal. Mantiene un buffer de I/O acotado; `append()` y `appendBatch()`
+  proporcionan backpressure y no permiten reordenar frames.
+- `appendBatch()` consume el lote sin crear otra colección ni un buffer
+  serializado del tamaño completo del lote. Al resolver, el writer ya no retiene
+  referencias a los frames del lote.
 - Conserva en memoria solo los offsets de checkpoints, no todos los frames.
 - `finalize()` vacía el buffer, escribe el índice, actualiza el header, sincroniza
   y cierra el temporal, y luego lo publica atómicamente como destino.
@@ -216,16 +247,23 @@ de entrega es un solo `replay.bin`.
 
 ## Integración con `strategy-lab`
 
-El replay actual se reconstruye desde SQLite mediante consultas por frame. La
-primera integración debe refactorizar esa construcción en un iterable que
-produzca un frame cada vez y pasarlo al writer; no debe acumular otra colección
-completa de `ReplayFrame` en memoria.
+El engine construye los frames en orden por índice del candle base, acumula hasta
+el objetivo de lote y los pasa a `appendBatch()`. No debe construir una segunda
+colección con todos los `ReplayFrame` del backtest.
 
-El backtest actual también conserva candles, indicadores y decisiones en
-memoria antes de persistirlos. Por ello, escribir `replay.bin` incrementalmente
-después de persistir reduce la memoria adicional usada para serializar el replay,
-pero no vuelve incremental el cálculo completo. Emitir frames durante el
-cálculo del backtest queda fuera de esta primera versión.
+Después de confirmar cada lote, el engine libera tanto los frames derivados como
+los datos fuente que ya no necesita para producir frames posteriores. El camino
+de persistencia no debe conservar un `BacktestResult` completo con todos sus
+candles, outputs y decisiones después de haberlos escrito. Puede mantener un
+estado de trabajo acotado, el lote pendiente, el buffer del writer y el índice
+disperso.
+
+El cálculo y la persistencia pueden seguir organizados en fases; esta
+especificación no obliga a convertir las implementaciones de indicadores a una
+API online. Sí requiere que el productor de frames entregue y libere los datos
+en lotes. Si una ruta de cálculo materializa el resultado completo y conserva
+todas sus referencias, vaciar solo el lote de frames no cumple el requisito de
+liberación de memoria.
 
 La creación de `replay.bin` se considera completa solo después de `finalize()`.
 Si falla, no debe quedar un archivo final parcial; el backtest debe informar el
@@ -236,6 +274,11 @@ fallo de generación del replay.
 La suite debe cubrir:
 
 - Round-trip de metadata y frames, incluidos payloads variables.
+- Escritura de varios lotes al mismo archivo, orden y flush del lote final
+  incompleto.
+- Liberación de referencias de cada lote después de `appendBatch()` y uso de
+  memoria de payload acotada al lote pendiente, el buffer de I/O y el índice
+  disperso, en vez de retener el payload completo del replay.
 - `current`, `next`, `prev` y `seek` en inicio, final y límites de checkpoint.
 - Archivos vacíos, truncados, con longitudes inconsistentes o versión no
   soportada.
