@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convierte el CSV de trades configurado (formato Binance) a velas OHLCVT.
+"""Convierte el CSV de trades configurado (formato Binance) a velas OHLCV.
 
 Solo se generan velas en los instantes con trades: una rejilla continua de 1 ns
 tendría 86.400.000.000.000 filas por día.
@@ -56,7 +56,7 @@ def detect_unit(timestamp: str) -> str:
     return "ns"
 
 
-def build_ohlcvt(path: Path, interval_ns: int, unit: str) -> pl.LazyFrame:
+def build_ohlcv(path: Path, interval_ns: int, unit: str) -> pl.LazyFrame:
     has_header, n_cols, first_time = inspect(path)
     if unit == "auto":
         unit = detect_unit(first_time)
@@ -84,25 +84,23 @@ def build_ohlcvt(path: Path, interval_ns: int, unit: str) -> pl.LazyFrame:
             low=pl.col("price").min(),
             close=pl.col("price").sort_by("id").last(),
             volume=pl.col("qty").sum().round(8),
-            trades=pl.len(),
         )
         .sort("timestamp_ns")
         .select(
-            "timestamp_ns",
+            pl.col("timestamp_ns").alias("time"),
             "open",
             "high",
             "low",
             "close",
             "volume",
-            "trades",
         )
     )
 
 
 def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    output = OUTPUT_DIR / f"{INPUT.stem}_ohlcvt_{INTERVAL_NS}ns.csv"
-    bars = build_ohlcvt(INPUT, INTERVAL_NS, TIME_UNIT)
+    output = OUTPUT_DIR / f"{INPUT.stem}_ohlcv_{INTERVAL_NS}ns.csv"
+    bars = build_ohlcv(INPUT, INTERVAL_NS, TIME_UNIT)
     bars.sink_csv(output)
 
     print(f"Velas guardadas en {output}")
