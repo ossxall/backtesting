@@ -52,13 +52,44 @@ export interface WriteTimeseriesOptions {
   batchRows?: number;
 }
 
+export interface OpenTimeseriesOptions {
+  /** Cantidad de bloques de datos decodificados que conserva la caché LRU. */
+  cacheBlocks?: number;
+}
+
+export interface ReadBatchesOptions {
+  /** Límite inferior temporal inclusivo. */
+  fromTime?: bigint;
+  /** Límite superior temporal exclusivo. */
+  toTime?: bigint;
+  /** Límite inferior de índice inclusivo. */
+  startIndex?: number;
+  /** Límite superior de índice exclusivo. */
+  endIndex?: number;
+  /** Máximo de filas por lote. */
+  batchRows?: number;
+}
+
+export interface TimeSeriesMetadata {
+  formatVersion: number;
+  recordCount: number;
+  firstTime: bigint;
+  lastTime: bigint;
+  fileSizeBytes: number;
+  indexStride: number;
+  indexCount: number;
+}
+
 export function writeTimeseries(
   path: string,
   rows: Iterable<TimeSeriesRow> | AsyncIterable<TimeSeriesRow>,
   options?: WriteTimeseriesOptions,
 ): Promise<TimeSeriesMetadata>;
 
-export function openTimeseries(path: string): Promise<TimeSeriesReader>;
+export function openTimeseries(
+  path: string,
+  options?: OpenTimeseriesOptions,
+): Promise<TimeSeriesReader>;
 
 export interface TimeSeriesReader {
   readonly length: number;
@@ -78,9 +109,25 @@ rango opcional `[fromTime, toTime)` o `[startIndex, endIndex)`, con límite fina
 exclusivo. La lectura por lotes y rangos no debe crear objetos por vela: devuelve
 columnas tipadas. `readAt` es la operación conveniente para accesos puntuales.
 
-`TimeSeriesMetadata` contiene como mínimo versión de formato, cantidad de
-registros, primer y último timestamp, tamaño y stride del índice. Los timestamps
-de metadata también son `bigint`.
+`TimeSeriesMetadata` informa la versión de formato, cantidad de registros,
+primer y último timestamp, tamaño del archivo en bytes, stride y cantidad de
+entradas del índice. `recordCount`, `fileSizeBytes` e `indexCount` se exponen
+como `number` y deben ser enteros seguros; si no pueden representarse así, el
+lector rechaza el archivo y el escritor rechaza la operación. `firstTime` y
+`lastTime` son `bigint`. En un archivo válido no vacío, ambos timestamps están
+definidos.
+
+Los límites temporales y los límites por índice son mutuamente excluyentes. Si
+se omite un límite, el rango comienza en el primer registro o termina en el
+final del archivo, según corresponda. Omitir ambos tipos de límite recorre todo
+el archivo. `batchRows` debe ser un entero positivo seguro; su valor por defecto
+es `65_536`.
+
+El lector usa bloques de caché de `65_536` registros y un máximo configurable de
+bloques residentes: `cacheBlocks` debe ser un entero entre `0` y `16`, inclusive,
+y por defecto es `2`. El valor `0` desactiva la caché. El límite máximo reserva
+como máximo 48 MiB para los datos de los bloques cacheados, sin contar el
+overhead de objetos del runtime.
 
 ## 4. Precisión y representación de datos
 
@@ -93,9 +140,9 @@ de metadata también son `bigint`.
   ni `Date`.
 - El rango de `int64` nanosegundos desde Unix epoch es aproximadamente
   1677–2262. El escritor rechaza valores fuera de ese rango.
-- Los cinco valores OHLCV se almacenan como `float64` little-endian. Deben ser
-  finitos; `volume` no puede ser negativo; `high` y `low` deben ser coherentes
-  con `open`, `close` y entre sí.
+- Los cinco valores OHLCV se almacenan como `float64` little-endian y deben ser
+  finitos. `volume` no puede ser negativo. Además, `low <= open`, `low <= close`,
+  `high >= open`, `high >= close` y `low <= high`.
 - `float64` no garantiza representación decimal exacta. La precisión decimal
   exacta de precios y cantidades queda fuera de v1; si se requiere, se diseñará
   una versión con enteros escalados y escalas explícitas.
