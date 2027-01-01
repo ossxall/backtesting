@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/vue'
 import DraggableModal from './DraggableModal.vue'
 import StrategyCodeEditor from './StrategyCodeEditor.vue'
@@ -21,6 +21,7 @@ const datasetsStore = useDatasetsStore()
 const isIndicatorCatalogOpen = ref(false)
 const isStrategyEditorOpen = ref(false)
 const isCatalogLoading = ref(false)
+const indicatorCatalogLoaded = ref(false)
 const catalogError = ref('')
 const catalogSearch = ref('')
 const selectedCatalogIndicatorId = ref('')
@@ -46,7 +47,15 @@ const selectedTimeframes = computed(() => {
 const validationContext = computed(() => buildStrategyValidationContext(
   strategyStore.nodes.map((node) => node.data),
   selectedTimeframes.value,
+  indicatorCatalog.value,
 ))
+const indicatorMetadataStatus = computed(() =>
+  isCatalogLoading.value
+    ? 'loading'
+    : indicatorCatalogLoaded.value
+      ? 'available'
+      : 'unavailable',
+)
 const indicatorGroups = computed(() =>
   selectedTimeframes.value.map((timeframe) => ({
     timeframe,
@@ -93,12 +102,13 @@ function openIndicatorCatalog(timeframe: string) {
 }
 
 async function loadIndicatorCatalog() {
-  if (isCatalogLoading.value) return
+  if (isCatalogLoading.value || indicatorCatalogLoaded.value) return
 
   isCatalogLoading.value = true
   catalogError.value = ''
   try {
     indicatorCatalog.value = await getPublishedIndicators()
+    indicatorCatalogLoaded.value = true
   } catch (error) {
     catalogError.value = error instanceof Error
       ? error.message
@@ -107,6 +117,12 @@ async function loadIndicatorCatalog() {
     isCatalogLoading.value = false
   }
 }
+
+watch([isStrategyEditorOpen, () => indicators.value.length], ([isOpen, indicatorCount]) => {
+  if (isOpen && indicatorCount > 0 && !indicatorCatalogLoaded.value) {
+    void loadIndicatorCatalog()
+  }
+})
 
 function addSelectedIndicator() {
   const selectedIndicator = indicatorCatalog.value.find(
@@ -395,7 +411,9 @@ function removeTimeframe(timeframe: string) {
             :model-value="strategyCode"
             :timeframes="selectedTimeframes"
             :indicators="validationContext.indicators"
-            :code-ids="validationContext.codeIds"
+            :editor-context="validationContext.editorContext"
+            :indicator-metadata-status="indicatorMetadataStatus"
+            :has-selected-indicators="indicators.length > 0"
             @update:model-value="strategyStore.setStrategyCode(id, $event)"
           />
         </div>

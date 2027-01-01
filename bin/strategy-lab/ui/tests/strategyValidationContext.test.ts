@@ -43,5 +43,93 @@ test('validation uses indicators selected in the INDICATORS block for each timef
       '1m': ['RSI_FINAL_V1'],
       '1h': ['EMA_V1'],
     },
+    editorContext: {
+      indicatorsByTimeframe: {
+        '1m': [{
+          indicatorId,
+          codeId: 'RSI_FINAL_V1',
+          name: 'RSI',
+          description: 'Relative strength index',
+          contractSchemaVersion: 1,
+          metadataAvailable: false,
+          outputFields: [],
+        }],
+        '1h': [{
+          indicatorId: 'another-indicator',
+          codeId: 'EMA_V1',
+          name: 'EMA',
+          description: 'Exponential moving average',
+          contractSchemaVersion: 1,
+          metadataAvailable: false,
+          outputFields: [],
+        }],
+      },
+    },
+  })
+})
+
+test('editor context uses published v2 output metadata only for selected indicators', () => {
+  const context = buildStrategyValidationContext([
+    {
+      blockId: 'indicators',
+      indicators: [
+        {
+          id: 'indicators-rsi',
+          indicatorId: 'rsi-id',
+          codeId: 'RSI_TYPED_V2',
+          title: 'RSI',
+          subtitle: 'Relative strength index',
+          tag: 'v2',
+          timeframe: '15m',
+        },
+        {
+          id: 'indicators-ema',
+          indicatorId: 'ema-id',
+          codeId: 'EMA_V1',
+          title: 'EMA',
+          subtitle: 'Exponential moving average',
+          tag: 'v1',
+          timeframe: '1h',
+        },
+      ],
+    },
+  ], ['15m', '1h'], [
+    {
+      id: 'rsi-id',
+      codeId: 'RSI_TYPED_V2',
+      name: 'Relative Strength',
+      description: 'Typed RSI output',
+      sha256: 'rsi-hash',
+      contractSchemaVersion: 2,
+      outputSchema: {
+        rsi: { kind: 'series', valueType: 'number', nullable: true },
+        signal: { kind: 'series', valueType: 'number', nullable: false },
+      },
+      createdAt: '2026-01-01T00:00:00.000Z',
+    },
+  ])
+
+  assert.deepEqual(context.editorContext.indicatorsByTimeframe, {
+    '15m': [{
+      indicatorId: 'rsi-id',
+      codeId: 'RSI_TYPED_V2',
+      name: 'Relative Strength',
+      description: 'Typed RSI output',
+      contractSchemaVersion: 2,
+      metadataAvailable: true,
+      outputFields: [
+        { name: 'rsi', valueType: 'number', nullable: true },
+        { name: 'signal', valueType: 'number', nullable: false },
+      ],
+    }],
+    '1h': [{
+      indicatorId: 'ema-id',
+      codeId: 'EMA_V1',
+      name: 'EMA',
+      description: 'Exponential moving average',
+      contractSchemaVersion: 1,
+      metadataAvailable: false,
+      outputFields: [],
+    }],
   })
 })

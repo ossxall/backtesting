@@ -13,7 +13,20 @@ export type PublishedIndicator = {
   createdAt: string
 }
 
+let publishedIndicatorsRequest: Promise<PublishedIndicator[]> | undefined
+
 export async function getPublishedIndicators(): Promise<PublishedIndicator[]> {
+  if (!publishedIndicatorsRequest) {
+    publishedIndicatorsRequest = fetchPublishedIndicators().catch((error: unknown) => {
+      publishedIndicatorsRequest = undefined
+      throw error
+    })
+  }
+
+  return publishedIndicatorsRequest
+}
+
+async function fetchPublishedIndicators(): Promise<PublishedIndicator[]> {
   let response: Response
   try {
     response = await fetch('/api/indicator-lab/indicators/get-indicators')

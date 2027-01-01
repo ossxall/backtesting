@@ -10,18 +10,24 @@ import {
   EditorView,
   ViewPlugin,
   WidgetType,
+  hoverTooltip,
   type DecorationSet,
   type ViewUpdate,
 } from '@codemirror/view'
 import { githubDarkInit } from '@uiw/codemirror-theme-github'
 import { tags } from '@lezer/highlight'
-import { autocompletion, type Completion } from '@codemirror/autocomplete'
+import { autocompletion } from '@codemirror/autocomplete'
 import { lintGutter, setDiagnostics, type Diagnostic } from '@codemirror/lint'
 import {
   isCurrentStrategyValidation,
   validateStrategy,
   type StrategyDiagnostic,
 } from '../services/strategyValidation'
+import {
+  getStrategyCompletions,
+  getStrategyHoverInfo,
+} from '../services/strategyEditorCompletions'
+import type { StrategyEditorContext } from '../services/strategyValidationContext'
 
 const githubDarkWithYellowOperators = githubDarkInit({
   styles: [{ tag: tags.operator, color: '#e3b341' }],
@@ -33,7 +39,9 @@ const props = defineProps<{
   open: boolean
   timeframes: string[]
   indicators: Record<string, string[]>
-  codeIds: Record<string, string[]>
+  editorContext: StrategyEditorContext
+  indicatorMetadataStatus: 'loading' | 'available' | 'unavailable'
+  hasSelectedIndicators: boolean
 }>()
 
 const emit = defineEmits<{
@@ -195,32 +203,6 @@ function leadingWhitespace(line: string): string {
   return line.slice(0, end)
 }
 
-function handlerTimeframeAt(state: EditorView['state'], position: number): string | undefined {
-  const result: { timeframe?: string } = {}
-  syntaxTree(state).iterate({
-    enter(node) {
-      if (node.name !== 'Property' || position < node.from || position > node.to) return
-      const object = node.node.parent
-      const declaration = object?.name === 'ObjectExpression' ? object.parent : null
-      if (
-        !declaration ||
-        declaration.name !== 'VariableDeclaration' ||
-        declaration.parent?.name !== 'Script'
-      ) return
-      const name = declaration.firstChild?.nextSibling
-      if (!name || state.doc.sliceString(name.from, name.to) !== 'onTimeframeClose') return
-      let key = node.node.firstChild
-      while (key && key.name !== 'String') key = key.nextSibling
-      if (!key) return
-      const raw = state.doc.sliceString(key.from, key.to)
-      if (raw.length >= 2 && (raw[0] === '"' || raw[0] === "'")) {
-        result.timeframe = raw.slice(1, -1)
-      }
-    },
-  })
-  return result.timeframe
-}
-
 class HandlerSuggestionWidget extends WidgetType {
   constructor(private readonly suggestion: HandlerSuggestion) {
     super()
@@ -301,25 +283,22 @@ function handlerSuggestionExtension() {
   })
 }
 
-function suggestions(context: import('@codemirror/autocomplete').CompletionContext): Completion[] {
-  const timeframe = handlerTimeframeAt(context.state, context.pos)
-  const codeIds = timeframe
-    ? props.codeIds[timeframe] ?? []
-    : [...new Set(Object.values(props.codeIds).flat())]
-  return [
-    ...props.timeframes.map((timeframe) => ({
-      label: JSON.stringify(timeframe),
-      apply: JSON.stringify(timeframe),
-      type: 'keyword',
-      info: 'Selected timeframe',
-    })),
-    ...codeIds.map((codeId) => ({
-      label: codeId,
-      apply: JSON.stringify(codeId),
-      type: 'variable',
-      info: 'Published indicator codeId',
-    })),
-  ]
+function strategyHoverTooltipExtension() {
+  return hoverTooltip((view, position) => {
+    const info = getStrategyHoverInfo(view.state, position, props.editorContext)
+    if (!info) return null
+    return {
+      pos: info.from,
+      end: info.to,
+      above: true,
+      create() {
+        const dom = document.createElement('div')
+        dom.className = 'strategy-editor-hover-tooltip'
+        dom.textContent = info.text
+        return { dom }
+      },
+    }
+  })
 }
 
 function clearValidation() {
@@ -407,15 +386,11 @@ function mountEditor() {
       javascript({ typescript: true }),
       lintGutter(),
       handlerSuggestionExtension(),
+      strategyHoverTooltipExtension(),
       autocompletion({
-        override: [(context) => {
-          const word = context.matchBefore(/[\w$.-]*/)
-          if (!word && !context.explicit) return null
-          return {
-            from: word?.from ?? context.pos,
-            options: suggestions(context),
-          }
-        }],
+        override: [(context) =>
+          getStrategyCompletions(context, props.timeframes, props.editorContext)
+        ],
       }),
       EditorView.updateListener.of(({ docChanged, state }) => {
         if (docChanged) {
@@ -493,6 +468,17 @@ onBeforeUnmount(destroyEditor)
       <span>{{ statusLabel }}</span>
       <small v-if="validationStatus === 'unavailable'">{{ validationMessage }}</small>
     </div>
+    <p
+      v-if="hasSelectedIndicators && indicatorMetadataStatus !== 'available'"
+      class="indicator-metadata-status"
+      role="status"
+    >
+      {{
+        indicatorMetadataStatus === 'loading'
+          ? 'Loading indicator type metadata…'
+          : 'Indicator catalog unavailable. Suggestions use saved names and IDs; output fields are not guessed.'
+      }}
+    </p>
     <div ref="host" class="strategy-code-editor" aria-label="Strategy code editor"></div>
     <section v-if="diagnostics.length || diagnosticsTruncated" class="diagnostic-list" aria-label="Strategy diagnostics">
       <p v-if="diagnosticsTruncated" class="diagnostic-truncated" role="status">
@@ -545,6 +531,7 @@ onBeforeUnmount(destroyEditor)
 .validation-status--invalid { color: #f85149; }
 .validation-status--unavailable { color: #d29922; }
 .validation-status small { overflow: hidden; color: #d29922; text-overflow: ellipsis; white-space: nowrap; }
+.indicator-metadata-status { margin: 0; color: #d29922; font-size: 11px; line-height: 1.4; }
 
 .strategy-code-editor {
   min-height: min(75vh, 720px);
@@ -602,6 +589,15 @@ onBeforeUnmount(destroyEditor)
 
 .strategy-code-editor :deep(.handler-suggestion span) {
   color: #79c0ff;
+}
+
+.strategy-code-editor :deep(.strategy-editor-hover-tooltip) {
+  max-width: 340px;
+  padding: 8px 10px;
+  color: #e6edf3;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: normal;
 }
 
 .strategy-code-editor :deep(.cm-editor) {
