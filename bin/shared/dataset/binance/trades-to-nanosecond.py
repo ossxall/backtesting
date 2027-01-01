@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Convierte un CSV de trades (formato Binance) a velas OHLCV.
-
-Uso:
-    python trades_to_ohlcv.py trades.csv
-    python trades_to_ohlcv.py trades.csv -o velas.parquet
-    python trades_to_ohlcv.py trades.csv --interval-ns 1000000000   # velas de 1 s
+"""Convierte el CSV de trades configurado (formato Binance) a velas OHLCV.
 
 Solo se generan velas en los instantes con trades: una rejilla continua de 1 ns
 tendría 86.400.000.000.000 filas por día.
@@ -12,10 +7,15 @@ tendría 86.400.000.000.000 filas por día.
 Requiere: pip install polars
 """
 
-import argparse
 from pathlib import Path
 
 import polars as pl
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+INPUT = SCRIPT_DIR / "binance-futures-trades" / "BTCUSDT-trades-2026-11.csv"
+OUTPUT_DIR = SCRIPT_DIR / "output"
+INTERVAL_NS = 1
+TIME_UNIT = "auto"
 
 COLUMNS = ["id", "price", "qty", "quote_qty", "time", "is_buyer_maker"]
 TYPES = {
@@ -100,34 +100,10 @@ def build_ohlcv(path: Path, interval_ns: int, unit: str) -> pl.LazyFrame:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Trades CSV -> OHLCV")
-    parser.add_argument("input", type=Path, help="CSV de trades")
-    parser.add_argument("-o", "--output", type=Path, help="Salida .csv o .parquet")
-    parser.add_argument(
-        "--interval-ns", type=int, default=1,
-        help="Tamaño de vela en nanosegundos (por defecto: 1)",
-    )
-    parser.add_argument(
-        "--time-unit", choices=["auto", *NS_PER_UNIT], default="auto",
-        help="Unidad de la columna time (por defecto: auto)",
-    )
-    args = parser.parse_args()
-
-    if args.interval_ns < 1:
-        parser.error("--interval-ns debe ser 1 o mayor")
-
-    output = args.output or args.input.with_name(
-        f"{args.input.stem}_ohlcv_{args.interval_ns}ns.csv"
-    )
-    if output.resolve() == args.input.resolve():
-        parser.error("la salida no puede ser el mismo archivo de entrada")
-
-    bars = build_ohlcv(args.input, args.interval_ns, args.time_unit)
-
-    if output.suffix.lower() == ".parquet":
-        bars.sink_parquet(output)
-    else:
-        bars.sink_csv(output)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    output = OUTPUT_DIR / f"{INPUT.stem}_ohlcv_{INTERVAL_NS}ns.csv"
+    bars = build_ohlcv(INPUT, INTERVAL_NS, TIME_UNIT)
+    bars.sink_csv(output)
 
     print(f"Velas guardadas en {output}")
 
