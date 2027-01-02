@@ -14,25 +14,21 @@ run({ bar })
 
 ## Protocolo v3: factory funcional
 
-Cada contrato nuevo exporta `createIndicator`, una factory que crea estado aislado e incluye las funciones `run` y `visual`. No se usa una clase ni estado global:
+Cada contrato nuevo exporta `createIndicator`, una factory que crea estado aislado y devuelve `outputSchema` junto con las funciones `run` y `visual`. No se usa una clase ni estado global:
 
 ```ts
-const outputSchema = {
-  sma20: { kind: "series", valueType: "number", nullable: true },
-} as const;
-
 export function createIndicator({ ChartGenerator }) {
+  const outputSchema = {
+    sma20: { kind: "series", valueType: "number", nullable: true },
+  } as const;
+
   let sum = 0;
   const window: number[] = [];
 
   function run({ bar }) {
     // Actualiza el estado usando solamente esta vela.
     // Emite un valor por cada output declarado.
-    return {
-      schemaVersion: 3,
-      outputSchema,
-      values: { sma20: null },
-    };
+    return { sma20: null };
   }
 
   function visual<
@@ -44,16 +40,16 @@ export function createIndicator({ ChartGenerator }) {
     // Genera el ChartDocument con las series ya completas.
   }
 
-  return { run, visual };
+  return { outputSchema, run, visual };
 }
 ```
 
-`outputSchema` es una declaración JSON estática. Debe estar disponible y ser validable sin ejecutar `run`, para que el host también pueda crear outputs vacíos cuando no haya velas.
+`outputSchema` se declara como un literal JSON estático dentro de `createIndicator` y se devuelve en la instancia. El compilador valida que la declaración sea estática; al crear la instancia, el host valida y guarda una copia del esquema antes de ejecutar `run`. Así puede crear outputs vacíos cuando no haya velas, sin llamar a `run`.
 
-El host crea una instancia de la factory por ejecución y timeframe. Después:
+El host crea una instancia de la factory por ejecución y timeframe, valida que incluya `outputSchema`, `run` y `visual`, y valida el esquema antes de procesar las barras. Después:
 
 1. Recorre las velas en orden cronológico e invoca `run({ bar })` una vez por vela, esperando cada llamada antes de procesar la siguiente.
-2. Comprueba en cada retorno que `schemaVersion` sea `3`, que `outputSchema` sea idéntico a la declaración estática y que `values` tenga exactamente sus mismas claves.
+2. Comprueba que cada retorno de `run` sea un objeto con exactamente las claves declaradas en `outputSchema`.
 3. Valida que cada valor emitido sea un número finito o `null`; `null` solo se admite para outputs declarados como `nullable`.
 4. Acumula los valores en series alineadas con la línea de tiempo. Si no hay velas, crea una serie vacía por output declarado.
 5. Al completar el cálculo, llama `visual` exactamente una vez con la línea de tiempo y las series completas. La factory inyecta `ChartGenerator`; no se pasa a `run`.
@@ -102,7 +98,7 @@ La vista previa de Indicator Lab puede seguir consumiendo `result.visual` si el 
 - Los contratos v1/v2 siguen pasando por el camino legado y conservan sus formatos.
 - Una factory v3 se instancia una vez por ejecución; `run` se invoca una vez por barra, en orden cronológico y sin solapar llamadas.
 - El estado de la factory se mantiene entre barras y se reinicia entre ejecuciones y timeframes.
-- `outputSchema` es estático y se mantiene idéntico en todos los retornos; faltantes, claves extra o cambios de esquema se rechazan.
+- `outputSchema` se declara dentro de la factory, se valida al crear la instancia y se conserva como copia para toda la ejecución; los retornos de `run` con claves faltantes o extra se rechazan.
 - Cada retorno emite exactamente un valor por output; los valores no finitos y los `null` no permitidos se rechazan.
 - Los outputs finales quedan alineados con las barras y los valores de warm-up se representan con `null`.
 - Con cero barras, se generan outputs vacíos desde el esquema estático y `visual` se invoca una vez.
