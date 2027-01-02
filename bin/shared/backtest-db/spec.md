@@ -56,8 +56,15 @@ export interface BacktestRecord {
   payload: Uint8Array;
 }
 
+declare const backtestPositionBrand: unique symbol;
+export interface BacktestPosition {
+  readonly [backtestPositionBrand]: never;
+}
+
 export interface BacktestBatch {
   startIndex: number;
+  /** Posición opaca del primer registro no incluido, o del fin del dataset. */
+  nextPosition: BacktestPosition;
   timeNs: BigInt64Array;
   offsets: Uint32Array;
   lengths: Uint32Array;
@@ -82,6 +89,7 @@ export interface ReadOptions {
   toTime?: bigint;         // exclusivo
   startIndex?: number;     // inclusivo
   endIndex?: number;       // exclusivo
+  startPosition?: BacktestPosition; // continuación opaca para rangos por tiempo
   maxBatchBytes?: number;
   maxBatchRecords?: number;
 }
@@ -97,6 +105,7 @@ export interface BacktestReader {
   readonly length: number;
   get(timeNs: bigint): Promise<BacktestRecord | undefined>;
   findExactIndex(timeNs: bigint): Promise<number | undefined>;
+  seekExact(timeNs: bigint): Promise<BacktestPosition | undefined>;
   lowerBoundTime(timeNs: bigint): Promise<number>;
   readBatch(options?: ReadOptions): Promise<BacktestBatch>;
   readBatches(options?: ReadOptions): AsyncIterable<BacktestBatch>;
@@ -116,14 +125,17 @@ La creación y apertura se exponen como funciones del paquete, por ejemplo `crea
 - Como `offsets` usa `Uint32Array`, el payload concatenado de un lote no puede superar `2^32 - 1` bytes.
 - `offsets[i]` y `lengths[i]` identifican el payload `i` dentro de `payloads`.
 - El payload devuelto por defecto pertenece al lote y no debe depender de que el lector mantenga abierta una vista interna reutilizable.
-- Los límites por timestamp y por índice no pueden combinarse en una misma llamada.
+- Los límites por timestamp y por índice no pueden combinarse en una misma llamada. `startPosition` es una continuación opaca del lector, no un filtro de índice; puede acompañar límites por timestamp y solo es una pista de inicio segura que no debe cambiar la semántica del rango.
 - Un resultado vacío se representa con arrays vacíos, no con error.
-- `readBatches()` es un recorrido hacia delante y conserva el snapshot del lector. Un cursor externo de replay conserva un `windowStartNs` y solicita cada ventana mediante `readBatches({ fromTime, toTime })`.
+- `BacktestPosition` es opaca y está ligada a la instancia/snapshot del lector que la produjo; el consumidor no inspecciona ni construye offsets físicos. `seekExact(T)` devuelve la posición del registro exacto. Cada lote devuelve `nextPosition`, la posición del primer registro no incluido o el token de fin del dataset.
+- `readBatches()` es un recorrido hacia delante y conserva el snapshot del lector. Un cursor externo de replay conserva `windowStartNs` y solicita ventanas con `readBatches({ fromTime, toTime, startPosition })`. Si el rango está vacío, el resultado incluye un lote vacío con la posición de continuación, que puede apuntar al primer registro posterior al rango.
 - El cursor externo acepta `stepNs` como `bigint` entre `1n` y `86_400_000_000_000n` (un día); el valor predeterminado es `60_000_000_000n` (un minuto). El paso no forma parte del índice ni requiere reconstruirlo.
+- Si cambia `stepNs` durante el replay, se invalidan las posiciones cacheadas que ya no coincidan con los límites de ventana y se reposiciona con el índice disperso; no se reconstruye el índice.
 - Las ventanas son intervalos semiabiertos `[fromTime, toTime)`. `seekExact(T)` verifica que exista exactamente `T` y carga la ventana inicial `[T, T + stepNs)`; si `T` no existe, no se sustituye silenciosamente por el timestamp siguiente.
 - `next()` desplaza el inicio de la ventana en `+stepNs` y carga la nueva ventana; `prev()` lo desplaza en `-stepNs`. Por tanto, tras posicionarse en `T`, la ventana inicial es `[T, T + stepNs)`, la siguiente es `[T + stepNs, T + 2 * stepNs)` y la anterior es `[T - stepNs, T)`. Los límites semiabiertos evitan duplicar u omitir registros entre ventanas adyacentes.
-- `prev()` no recorre físicamente los registros al revés: busca el inicio temporal de la ventana anterior con el índice disperso y lee esa ventana hacia delante. Una ventana vacía no es un error y una ventana que alcanza un extremo del dataset puede ser parcial. Los límites se calculan con `bigint` y se recortan al dominio de timestamps `[INT64_MIN, INT64_MAX + 1n)`; `INT64_MAX + 1n` se permite como límite superior exclusivo. Nunca deben desbordar ni envolver.
-- El cursor conserva `windowStartNs` y `stepNs`, no offsets físicos como estado público. Cada ventana se procesa por lotes; su coste es O(log C + S + R), más los bytes leídos, donde R es el número de registros de esa ventana. Un paso de 1 ns puede devolver como máximo un registro por la unicidad de timestamps; una ventana de un día puede contener muchos registros y debe seguir leyéndose en lotes.
+- `next()` reutiliza `nextPosition` de la ventana anterior para continuar sin volver a buscar desde el root del índice. `prev()` usa una posición de límite previamente conservada cuando está disponible; si no, busca el inicio temporal de la ventana con el índice disperso y lee hacia delante. El cursor mantiene una caché pequeña y limitada de posiciones de ventanas recientes, nunca el dataset completo.
+- Una ventana vacía no es un error y una ventana que alcanza un extremo del dataset puede ser parcial. Los límites se calculan con `bigint` y se recortan al dominio de timestamps `[INT64_MIN, INT64_MAX + 1n)`; `INT64_MAX + 1n` se permite como límite superior exclusivo. Nunca deben desbordar ni envolver.
+- El cursor conserva `windowStartNs`, `stepNs` y posiciones opacas de continuación, no offsets físicos como estado público. Cada ventana se procesa por lotes; su coste es O(log C + S + R) para una búsqueda inicial o una ventana previa no cacheada, más los bytes leídos. Las ventanas contiguas hacia delante reutilizan la posición y no repiten la búsqueda del índice. Un paso de 1 ns puede devolver como máximo un registro por la unicidad de timestamps; una ventana de un día puede contener muchos registros y debe seguir leyéndose en lotes.
 
 ## 5. Organización en disco
 
@@ -214,7 +226,7 @@ La recuperación debe ser idempotente: repetirla no duplica registros ni altera 
 - Una instancia escritora mantiene un lock exclusivo del dataset.
 - Los lectores capturan una generación confirmada al abrirse; ven un snapshot estable.
 - Un lector ya abierto no incorpora commits posteriores a su snapshot. Para verlos, se abre otro lector.
-- Un cursor externo queda ligado al lector/snapshot con el que se creó. Si se persiste una posición para reanudar después, debe guardarse también la generación, `windowStartNs` y `stepNs`.
+- Un cursor externo queda ligado al lector/snapshot con el que se creó. Las `BacktestPosition` son temporales y no se persisten; para reanudar se guarda la generación, `windowStartNs` y `stepNs`, y se reconstruye la posición con un seek al reabrir.
 - `close()` libera handles, locks y cachés. Debe ser idempotente.
 - El cierre sin `commit()` descarta la visibilidad de los datos pendientes; el comportamiento exacto de los bytes residuales se resuelve mediante recuperación.
 - La API distingue “flush” de buffers y “commit” visible/durable; no se debe usar ambos términos como sinónimos.
@@ -225,6 +237,7 @@ La biblioteca debe rechazar explícitamente:
 
 - Timestamps que no sean `bigint`, que salgan de int64, que estén repetidos o que no sean crecientes.
 - Un `stepNs` de replay que no sea `bigint` o no esté en el intervalo inclusivo de `1n` a `86_400_000_000_000n`.
+- Una `BacktestPosition` creada por otro lector o perteneciente a otra generación/snapshot.
 - Payloads de tipo incorrecto o mayores al máximo configurado.
 - Índices de lote inválidos, límites negativos y combinaciones incompatibles de filtros.
 - Headers, longitudes, offsets, checksums o versiones de formato inconsistentes.
@@ -243,13 +256,14 @@ La v1 no se considera completa hasta cubrir:
 - Búsqueda exacta al principio, centro, final y para claves ausentes; `findExactIndex` debe devolver el índice correcto y verificar igualdad, no solo el límite inferior.
 - Replay desde un seek exacto con pasos de 1 ns, 1 minuto y 1 día; incluir ventanas que cruzan segmentos, no contienen registros o caen en los límites del dataset.
 - Verificar que ventanas semiabiertas adyacentes no repitan ni omitan registros y que `prev()` devuelva los registros en orden cronológico.
+- Verificar que `nextPosition` continúe la lectura de ventanas adyacentes sin volver a buscar desde el índice, incluyendo ventanas vacías, y que un token de otro snapshot se rechace.
 - Rangos inclusivos/exclusivos, lotes cruzando límites de segmento y el último lote parcial.
 - Límite de memoria de lectura/escritura bajo cargas largas, incluidos datasets mucho mayores que la RAM; medir RSS además de throughput.
 - Fallos simulados entre fases del commit y recuperación repetida.
 - Dos escritores concurrentes: el segundo debe fallar limpiamente o esperar según la política implementada.
 - Corrupción/truncamiento de segmentos, journal, manifiesto e índices.
 
-Los benchmarks deben separar append, commit por lote, lectura secuencial, rangos, búsquedas exactas aleatorias, ventanas de replay y apertura/recovery. Deben probar distintos tamaños y distribuciones de payload, reportar throughput, latencias p50/p95 y memoria, y medir el número de páginas/encabezados leídos por seek. Se comparará con un hash opcional solo si el coste de búsqueda dispersa es un cuello de botella.
+Los benchmarks deben separar append, commit por lote, lectura secuencial, rangos, búsquedas exactas aleatorias, ventanas de replay y apertura/recovery. Deben probar distintos tamaños y distribuciones de payload, reportar throughput, latencias p50/p95 y memoria, y medir el número de páginas/encabezados leídos por seek. También deben medir ventanas adyacentes hacia delante y navegación hacia atrás con posiciones cacheadas y no cacheadas. Se comparará con un hash opcional solo si el coste de búsqueda dispersa es un cuello de botella.
 
 ## 10. Relación con `bin/shared/dataset-db`
 
