@@ -5,7 +5,6 @@ import { ChartGenerator, type ChartDocument } from "open-charts";
 import type { OHLCV } from "open-charts";
 import { createOHLCV } from "../utils.js";
 import type {
-  ContractContext,
   CompileResponse,
   IndicatorContractResult,
   IndicatorBar,
@@ -35,12 +34,10 @@ const SERIES_TYPES = new Set([
 ]);
 
 type ContractModule = {
+  run?: unknown;
   createIndicator?: (
     context: { readonly ChartGenerator: typeof ChartGenerator },
   ) => IncrementalIndicatorInstance | Promise<IncrementalIndicatorInstance>;
-  run?: (
-    context: ContractContext,
-  ) => IndicatorContractResult | Promise<IndicatorContractResult>;
 };
 
 export interface CompileOptions {
@@ -108,15 +105,10 @@ export async function compileContract(
       );
     }
 
-    const runFunction = findExportedFunction(sourceFile, "run");
     const factoryFunction = findExportedFunction(sourceFile, "createIndicator");
-    const protocol = hasFactoryExport ? "incremental" : "legacy";
-    const entryFunction = protocol === "incremental" ? factoryFunction : runFunction;
-    if (!entryFunction) {
+    if (!hasFactoryExport || !factoryFunction) {
       return failure(
-        protocol === "incremental"
-          ? "Contract must export a createIndicator(context) function."
-          : "Contract must export a run(context) function.",
+        "New contracts must use the v3 createIndicator(context) protocol.",
         options,
       );
     }
@@ -124,8 +116,8 @@ export async function compileContract(
     log(options, "Checking that any output schema is a static JSON value.");
     const staticOutputSchema = extractStaticOutputSchema(
       sourceFile,
-      entryFunction,
-      protocol === "incremental",
+      factoryFunction,
+      true,
     );
 
     log(options, "Transpiling TypeScript to JavaScript.");
@@ -147,8 +139,8 @@ export async function compileContract(
       log(options, `Transpilation failed with ${syntaxErrors.length} error(s).`);
       return { ok: false, errors: syntaxErrors };
     }
-    log(options, `Type-checking the complete ${protocol} contract.`);
-    const typeErrors = typeCheckContract(source, sourceFile, protocol);
+    log(options, "Type-checking the complete incremental contract.");
+    const typeErrors = typeCheckContract(source, sourceFile);
     if (typeErrors.length > 0) {
       log(options, `Type-checking failed with ${typeErrors.length} error(s).`);
       return { ok: false, errors: typeErrors };
@@ -165,28 +157,14 @@ export async function compileContract(
     log(options, "Loading the contract module.");
     const contract = (await import(moduleUrl)) as ContractModule;
 
-    if (protocol === "incremental" && typeof contract.run === "function") {
+    if (typeof contract.run === "function") {
       return failure(
         "A contract must not export both run and createIndicator entry points.",
         options,
       );
     }
-    if (protocol === "legacy" && typeof contract.createIndicator === "function") {
-      return failure(
-        "A contract must not export both run and createIndicator entry points.",
-        options,
-      );
-    }
-    if (
-      (protocol === "incremental" && typeof contract.createIndicator !== "function") ||
-      (protocol === "legacy" && typeof contract.run !== "function")
-    ) {
-      return failure(
-        protocol === "incremental"
-          ? "Contract must export a createIndicator(context) function."
-          : "Contract must export a run(context) function.",
-        options,
-      );
+    if (typeof contract.createIndicator !== "function") {
+      return failure("Contract must export a createIndicator(context) function.", options);
     }
 
     const barCount = options.barCount ?? OHLCV_BAR_COUNT;
@@ -194,18 +172,12 @@ export async function compileContract(
     const ohlcvData = Object.freeze(
       createOHLCV(barCount).map((bar) => Object.freeze(bar)),
     );
-    let result: unknown;
-    if (protocol === "incremental") {
-      log(options, "Executing createIndicator(context) and processing bars incrementally.");
-      result = await compileIncrementalContract(
-        contract.createIndicator!,
-        ohlcvData,
-        staticOutputSchema,
-      );
-    } else {
-      log(options, "Executing run(context).");
-      result = await contract.run!(Object.freeze({ ChartGenerator, ohlcvData }));
-    }
+    log(options, "Executing createIndicator(context) and processing bars incrementally.");
+    const result = await compileIncrementalContract(
+      contract.createIndicator,
+      ohlcvData,
+      staticOutputSchema,
+    );
     log(options, "Contract execution completed. Validating the composite result.");
 
     const validatedResult = validateIndicatorContractResult(
@@ -238,40 +210,33 @@ function validateIndicatorContractResult(
   barCount: number,
   staticOutputSchema: unknown | undefined,
 ): IndicatorContractResult {
-  if (!isRecord(value) || ![1, 2, 3].includes(value.schemaVersion as number)) {
+  if (!isRecord(value) || value.schemaVersion !== 3) {
     throw new TypeError(
-      "Contract must return an IndicatorContractResult with schemaVersion 1, 2, or 3, outputs, and visual.",
+      "New contracts must produce an IndicatorContractResult with schemaVersion 3, outputSchema, outputs, and visual.",
     );
   }
-  const schemaVersion = value.schemaVersion as 1 | 2 | 3;
-  const expectedKeys = schemaVersion === 1
-    ? ["schemaVersion", "outputs", "visual"]
-    : ["schemaVersion", "outputSchema", "outputs", "visual"];
+  const expectedKeys = ["schemaVersion", "outputSchema", "outputs", "visual"];
   if (!hasExactKeys(value, expectedKeys)) {
     throw new TypeError(
-      `Contract result schemaVersion ${schemaVersion} must contain exactly ${expectedKeys.join(", ")}.`,
+      `Contract result schemaVersion 3 must contain exactly ${expectedKeys.join(", ")}.`,
     );
   }
-  if (schemaVersion === 2 || schemaVersion === 3) {
-    if (staticOutputSchema === undefined) {
-      throw new TypeError(
-        `schemaVersion ${schemaVersion} requires a statically declared outputSchema.`,
-      );
-    }
-    validateOutputSchema(staticOutputSchema);
-    if (!isDeepEqualJson(value.outputSchema, staticOutputSchema)) {
-      throw new TypeError(
-        "The returned outputSchema differs from the static schema declared in the contract source.",
-      );
-    }
+  if (staticOutputSchema === undefined) {
+    throw new TypeError(
+      "schemaVersion 3 requires a statically declared outputSchema.",
+    );
+  }
+  validateOutputSchema(staticOutputSchema);
+  if (!isDeepEqualJson(value.outputSchema, staticOutputSchema)) {
+    throw new TypeError(
+      "The returned outputSchema differs from the static schema declared in the contract source.",
+    );
   }
   validateOutputs(value.outputs, barCount);
-  if (schemaVersion === 2 || schemaVersion === 3) {
-    validateSchemaMatchesOutputs(
-      staticOutputSchema as Record<string, unknown>,
-      value.outputs,
-    );
-  }
+  validateSchemaMatchesOutputs(
+    staticOutputSchema as Record<string, unknown>,
+    value.outputs,
+  );
 
   if (value.visual === undefined) {
     throw new TypeError("IndicatorContractResult.visual must be present.");
@@ -288,27 +253,22 @@ function validateIndicatorContractResult(
   if (
     !isRecord(parsed) ||
     !hasExactKeys(parsed, expectedKeys) ||
-    parsed.schemaVersion !== schemaVersion ||
+    parsed.schemaVersion !== 3 ||
     !isRecord(parsed.outputs) ||
     parsed.visual === undefined
   ) {
     throw new TypeError("Contract result is not a valid JSON object.");
   }
   validateOutputs(parsed.outputs, barCount);
-  if (schemaVersion === 2 || schemaVersion === 3) {
-    validateOutputSchema(parsed.outputSchema);
-    validateSchemaMatchesOutputs(
-      parsed.outputSchema as Record<string, unknown>,
-      parsed.outputs,
-    );
-  }
+  validateOutputSchema(parsed.outputSchema);
+  validateSchemaMatchesOutputs(
+    parsed.outputSchema as Record<string, unknown>,
+    parsed.outputs,
+  );
   const visual = parsed.visual;
   if (visual === null) {
-    if (schemaVersion === 1) {
-      return parsed as unknown as IndicatorContractResult;
-    }
     return {
-      schemaVersion,
+      schemaVersion: 3,
       outputSchema: staticOutputSchema as IndicatorOutputSchemaMap,
       outputs: parsed.outputs as IndicatorContractResult["outputs"],
       visual: null,
@@ -317,18 +277,12 @@ function validateIndicatorContractResult(
 
   const document = validateChartDocument(visual);
   validateChartTimelines(document);
-  return schemaVersion === 1
-    ? {
-      schemaVersion: 1,
-      outputs: parsed.outputs as IndicatorContractResult["outputs"],
-      visual: document,
-    }
-    : {
-      schemaVersion,
-      outputSchema: staticOutputSchema as IndicatorOutputSchemaMap,
-      outputs: parsed.outputs as IndicatorContractResult["outputs"],
-      visual: document,
-    };
+  return {
+    schemaVersion: 3,
+    outputSchema: staticOutputSchema as IndicatorOutputSchemaMap,
+    outputs: parsed.outputs as IndicatorContractResult["outputs"],
+    visual: document,
+  };
 }
 
 async function compileIncrementalContract(
@@ -1007,15 +961,12 @@ function validateChartTimelines(document: ChartDocument): void {
 function typeCheckContract(
   source: string,
   sourceFile: ts.SourceFile,
-  protocol: "legacy" | "incremental",
 ): string[] {
-  const entryName = protocol === "incremental" ? "createIndicator" : "run";
+  const entryName = "createIndicator";
   const entryFunction = findExportedFunction(sourceFile, entryName);
   if (!entryFunction || entryFunction.parameters.length !== 1) {
     return [
-      protocol === "incremental"
-        ? "Contract must export a createIndicator(context) function with exactly one context parameter."
-        : "Contract must export a run(context) function with exactly one context parameter.",
+      "Contract must export a createIndicator(context) function with exactly one context parameter.",
     ];
   }
 
@@ -1028,12 +979,10 @@ function typeCheckContract(
   if (!parameter.type) {
     edits.push({
       position: parameter.name.end,
-      text: protocol === "incremental"
-        ? ": __IndicatorFactoryContext"
-        : ": __ContractContext",
+      text: ": __IndicatorFactoryContext",
     });
   }
-  if (protocol === "incremental" && !entryFunction.type) {
+  if (!entryFunction.type) {
     const isAsync = entryFunction.modifiers?.some(
       (modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword,
     ) === true;
@@ -1048,36 +997,15 @@ function typeCheckContract(
         : " : __IncrementalIndicatorInstance | Promise<__IncrementalIndicatorInstance> ",
     });
   }
-  if (protocol === "incremental") addIncrementalRunParameterTypes(entryFunction, edits);
+  addIncrementalRunParameterTypes(entryFunction, edits);
   const typedSource = applyEdits(source, edits);
-  const checkSource = protocol === "incremental"
-    ? `${typedSource}
+  const checkSource = `${typedSource}
 
 type __IndicatorFactoryContext = import("./types.js").IndicatorFactoryContext;
 type __IncrementalRunContext = import("./types.js").IncrementalRunContext;
 type __IncrementalIndicatorInstance = import("./types.js").IncrementalIndicatorInstance;
 type __CheckedCreateIndicator = import("./types.js").CreateIndicator;
 const __checkedCreateIndicator: __CheckedCreateIndicator = createIndicator;
-`
-    : `${typedSource}
-
-type __ContractContext = import("./types.js").ContractContext;
-type __IndicatorContractResult = import("./types.js").IndicatorContractResult;
-type __ContractRunResult = Omit<__IndicatorContractResult, "schemaVersion" | "outputs"> & {
-  schemaVersion: number;
-  outputSchema?: Readonly<Record<string, {
-    kind: string;
-    valueType: string;
-    nullable: boolean;
-  }>>;
-  outputs: Readonly<Record<string, {
-    kind: string;
-    values: readonly (number | null)[];
-  }>>;
-};
-const __checkedRun: (
-  context: __ContractContext,
-) => __ContractRunResult | Promise<__ContractRunResult> = run;
 `;
   const checkFileName = resolve(COMPILER_DIRECTORY, "__contract_check__.ts");
   const compilerOptions: ts.CompilerOptions = {

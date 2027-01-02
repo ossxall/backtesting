@@ -61,10 +61,11 @@ The aggregate result uses `schemaVersion: 3`, top-level `outputSchema`, named
 `outputs`, and `visual`. Each descriptor declares `kind: "series"`,
 `valueType: "number"`, and an explicit `nullable` boolean. Output keys must
 match `^[A-Za-z][A-Za-z0-9_]*$`; calculation outputs remain separate from
-visual series and primitive IDs. Existing v1/v2 `run({ ohlcvData,
-ChartGenerator })` contracts remain supported on the legacy path and are not
-reinterpreted. A bare `ChartDocument` is rejected. The editor retains the
-complete result and passes only `result.visual` to the chart preview.
+visual series and primitive IDs. New compilation and publication accept only
+v3 factory contracts. Previously published v1/v2 contracts remain available to
+the backtest runtime for compatibility, but are not accepted by this compiler.
+A bare `ChartDocument` is rejected. The editor retains the complete result and
+passes only `result.visual` to the chart preview.
 
 The agent writes unified contracts to
 `sessions/<session_id>/indicator/contract.ts` and validates them through the

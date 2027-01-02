@@ -124,8 +124,7 @@ fn is_indicator_contract_result(value: &Value) -> bool {
         return false;
     };
     let output_schema = match schema_version {
-        1 if result.len() == 3 && !result.contains_key("outputSchema") => None,
-        2 | 3 if result.len() == 4 => {
+        3 if result.len() == 4 => {
             let Some(schema) = result.get("outputSchema").and_then(Value::as_object) else {
                 return false;
             };
@@ -273,7 +272,7 @@ mod tests {
 
     #[test]
     fn requires_a_composite_result_on_compiler_success() {
-        assert!(is_indicator_contract_result(&serde_json::json!({
+        assert!(!is_indicator_contract_result(&serde_json::json!({
             "schemaVersion": 1,
             "outputs": {
                 "macd": {"kind": "series", "values": [null, 1.0]},
@@ -284,7 +283,7 @@ mod tests {
                 "charts": [{"id": "chart", "series": []}]
             }
         })));
-        assert!(is_indicator_contract_result(&serde_json::json!({
+        assert!(!is_indicator_contract_result(&serde_json::json!({
             "schemaVersion": 2,
             "outputSchema": {
                 "rsi": {"kind": "series", "valueType": "number", "nullable": true},
@@ -326,7 +325,7 @@ mod tests {
             "outputs": {},
             "visual": null
         })));
-        assert!(is_indicator_contract_result(&serde_json::json!({
+        assert!(!is_indicator_contract_result(&serde_json::json!({
             "schemaVersion": 1,
             "outputs": {
                 "rsi": {"kind": "series", "values": [null, 50.0]}

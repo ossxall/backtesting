@@ -27,17 +27,12 @@ type IndicatorOutputSchema = Readonly<Record<string, {
 }>>
 
 type IndicatorContractResult =
-  | {
-      schemaVersion: 1
-      outputs: Readonly<Record<string, IndicatorSeriesOutput>>
-      visual: ChartDocument | null
-    }
-  | {
-      schemaVersion: 2 | 3
-      outputSchema: IndicatorOutputSchema
-      outputs: Readonly<Record<string, IndicatorSeriesOutput>>
-      visual: ChartDocument | null
-    }
+  {
+    schemaVersion: 3
+    outputSchema: IndicatorOutputSchema
+    outputs: Readonly<Record<string, IndicatorSeriesOutput>>
+    visual: ChartDocument | null
+  }
 
 type CompileResponse =
   | { ok: true; result: IndicatorContractResult }
@@ -510,6 +505,9 @@ async function compile(): Promise<boolean> {
       errors.value = result.errors
       status.value = 'Compilation failed.'
       return false
+    }
+    if (result.result.schemaVersion !== 3) {
+      throw new Error('Only schemaVersion 3 contracts can be compiled and published.')
     }
 
     contractResult.value = result.result

@@ -4,42 +4,49 @@ import { compileContract } from "./compiler.js";
 import { createCompilerServer } from "../server.js";
 import { exampleContractSource } from "../examples.js";
 
-test("runs a contract and returns calculation outputs with a visual document", async () => {
+test("runs a v3 contract and returns calculation outputs with a visual document", async () => {
   const logs: string[] = [];
   const result = await compileContract(`
-    export function run({ ChartGenerator, ohlcvData }) {
-      const chart = new ChartGenerator();
-      chart.createChart({ id: "price", title: "Price" }).candles(ohlcvData);
-      return {
-        schemaVersion: 1,
-        outputs: {
-          close: {
-            kind: "series",
-            values: ohlcvData.map((bar) => bar.close),
-          },
-          closeOffset: {
-            kind: "series",
-            values: ohlcvData.map((bar, index) =>
-              index === 0 ? null : bar.close - ohlcvData[index - 1]!.close,
-            ),
-          },
-        },
-        visual: chart.build(),
-      };
+    export function createIndicator({ ChartGenerator }) {
+      const outputSchema = {
+        close: { kind: "series", valueType: "number", nullable: false },
+        closeOffset: { kind: "series", valueType: "number", nullable: true },
+      } as const;
+      let previousClose: number | null = null;
+      function run({ bar }) {
+        const closeOffset = previousClose === null ? null : bar.close - previousClose;
+        previousClose = bar.close;
+        return { close: bar.close, closeOffset };
+      }
+      function visual<
+        TTime extends number,
+        TSeries extends Readonly<Record<string, readonly (number | null)[]>>
+      >(timeline: readonly TTime[], series: TSeries) {
+        const chart = new ChartGenerator();
+        chart.createChart({ id: "price", title: "Price", timeline })
+          .line(series.close, { id: "close", label: "Close" });
+        return chart.build();
+      }
+      return { outputSchema, run, visual };
     }
   `, { log: (message) => logs.push(message) });
 
   assert.equal(result.ok, true);
   if (!result.ok) return;
 
-  assert.equal(result.result.schemaVersion, 1);
+  assert.equal(result.result.schemaVersion, 3);
   assert.equal(result.result.outputs.close?.kind, "series");
   assert.equal(result.result.outputs.close?.values.length, 1_000);
   assert.equal(result.result.outputs.closeOffset?.values[0], null);
+  assert.equal(
+    result.result.outputs.closeOffset?.values[1],
+    Number(result.result.outputs.close?.values[1]) -
+      Number(result.result.outputs.close?.values[0]),
+  );
   assert.equal(result.result.outputs.closeOffset?.values.length, 1_000);
   assert.equal(result.result.visual?.charts.length, 1);
-  assert.equal(result.result.visual?.charts[0]?.series[0]?.type, "candles");
-  assert.ok(logs.some((message) => message.includes("Executing run(context)")));
+  assert.equal(result.result.visual?.charts[0]?.series[0]?.type, "line");
+  assert.ok(logs.some((message) => message.includes("Executing createIndicator")));
   assert.ok(logs.some((message) => message.includes("Validation succeeded")));
 });
 
@@ -57,28 +64,28 @@ test("the incremental compiler example is valid and returns the aggregate result
   assert.equal(result.result.visual?.charts[0]?.series[0]?.data.length, 1_000);
 });
 
-test("validates and returns a static v2 output schema", async () => {
+test("validates and returns a static v3 output schema", async () => {
   const result = await compileContract(`
-    const outputSchema = {
-      rsi: { kind: "series", valueType: "number", nullable: true },
-    } as const;
-
-    export function run({ ohlcvData }) {
-      return {
-        schemaVersion: 2,
-        outputSchema,
-        outputs: {
-          rsi: { kind: "series", values: ohlcvData.map((_, index) => index ? 50 : null) },
-        },
-        visual: null,
-      };
+    export function createIndicator({}) {
+      const outputSchema = {
+        rsi: { kind: "series", valueType: "number", nullable: true },
+      } as const;
+      let index = 0;
+      function run() {
+        const value = index++ === 0 ? null : 50;
+        return { rsi: value };
+      }
+      function visual() {
+        return null;
+      }
+      return { outputSchema, run, visual };
     }
   `);
 
   assert.equal(result.ok, true, result.ok ? undefined : result.errors.join("\n"));
   if (!result.ok) return;
-  assert.equal(result.result.schemaVersion, 2);
-  if (result.result.schemaVersion !== 2) return;
+  assert.equal(result.result.schemaVersion, 3);
+  if (result.result.schemaVersion !== 3) return;
   assert.deepEqual(result.result.outputSchema, {
     rsi: { kind: "series", valueType: "number", nullable: true },
   });
@@ -220,128 +227,128 @@ test("rejects v3 factories with mixed entrypoints, missing or extra emissions, a
 
 test("rejects output schemas that depend on runtime data or can be mutated at runtime", async () => {
   const dynamic = await compileContract(`
-    export function run({ ohlcvData }) {
-      return {
-        schemaVersion: 2,
-        outputSchema: { [ohlcvData.length]: { kind: "series", valueType: "number", nullable: true } },
-        outputs: {},
-        visual: null,
-      };
+    export function createIndicator({}) {
+      const outputSchema = {
+        [String(Date.now())]: { kind: "series", valueType: "number", nullable: true },
+      } as const;
+      function run() { return {}; }
+      function visual() { return null; }
+      return { outputSchema, run, visual };
     }
   `);
   assert.equal(dynamic.ok, false);
   if (!dynamic.ok) assert.match(dynamic.errors.join("\\n"), /static JSON value|static names/);
 
   const divergent = await compileContract(`
-    const schema = {
-      rsi: { kind: "series", valueType: "number", nullable: true },
-    } as const;
-    export function run({ ohlcvData }) {
-      (schema as any).rsi.nullable = false;
-      return {
-        schemaVersion: 2,
-        outputSchema: schema,
-        outputs: {
-          rsi: { kind: "series", values: ohlcvData.map(() => 1) },
-        },
-        visual: null,
-      };
+    export function createIndicator({}) {
+      const outputSchema = {
+        rsi: { kind: "series", valueType: "number", nullable: true },
+      } as const;
+      (outputSchema as any).rsi.nullable = false;
+      function run() { return { rsi: 1 }; }
+      function visual() { return null; }
+      return { outputSchema, run, visual };
     }
   `);
   assert.equal(divergent.ok, false);
   if (!divergent.ok) assert.match(divergent.errors.join("\\n"), /cannot be mutated/);
 });
 
-test("rejects v2 output declarations that do not exactly match their schema", async () => {
+test("rejects v3 emissions that do not exactly match their schema", async () => {
   const missing = await compileContract(`
-    export function run({ ohlcvData }) {
-      return {
-        schemaVersion: 2,
-        outputSchema: { rsi: { kind: "series", valueType: "number", nullable: true } },
-        outputs: {},
-        visual: null,
-      };
+    export function createIndicator({}) {
+      const outputSchema = {
+        rsi: { kind: "series", valueType: "number", nullable: true },
+      } as const;
+      function run() { return {}; }
+      function visual() { return null; }
+      return { outputSchema, run, visual };
     }
-  `);
+  `, { barCount: 1 });
   assert.equal(missing.ok, false);
-  if (!missing.ok) assert.match(missing.errors.join("\\n"), /exactly the same output keys/);
+  if (!missing.ok) assert.match(missing.errors.join("\\n"), /exactly the keys declared/);
 
   const extra = await compileContract(`
-    export function run({ ohlcvData }) {
-      return {
-        schemaVersion: 2,
-        outputSchema: { rsi: { kind: "series", valueType: "number", nullable: true } },
-        outputs: {
-          rsi: { kind: "series", values: ohlcvData.map(() => 50) },
-          extra: { kind: "series", values: ohlcvData.map(() => 1) },
-        },
-        visual: null,
-      };
+    export function createIndicator({}) {
+      const outputSchema = {
+        rsi: { kind: "series", valueType: "number", nullable: true },
+      } as const;
+      function run() { return { rsi: 50, extra: 1 }; }
+      function visual() { return null; }
+      return { outputSchema, run, visual };
     }
-  `);
+  `, { barCount: 1 });
   assert.equal(extra.ok, false);
-  if (!extra.ok) assert.match(extra.errors.join("\\n"), /exactly the same output keys/);
+  if (!extra.ok) assert.match(extra.errors.join("\\n"), /exactly the keys declared/);
 
   const nullNotAllowed = await compileContract(`
-    export function run({ ohlcvData }) {
-      return {
-        schemaVersion: 2,
-        outputSchema: { rsi: { kind: "series", valueType: "number", nullable: false } },
-        outputs: { rsi: { kind: "series", values: ohlcvData.map(() => null) } },
-        visual: null,
-      };
+    export function createIndicator({}) {
+      const outputSchema = {
+        rsi: { kind: "series", valueType: "number", nullable: false },
+      } as const;
+      function run() { return { rsi: null }; }
+      function visual() { return null; }
+      return { outputSchema, run, visual };
     }
-  `);
+  `, { barCount: 1 });
   assert.equal(nullNotAllowed.ok, false);
-  if (!nullNotAllowed.ok) assert.match(nullNotAllowed.errors.join("\\n"), /not nullable/);
+  if (!nullNotAllowed.ok) assert.match(nullNotAllowed.errors.join("\\n"), /emitted an invalid value/);
 
   const malformed = await compileContract(`
-    export function run({ ohlcvData }) {
-      return {
-        schemaVersion: 2,
-        outputSchema: { rsi: { kind: "scalar", valueType: "string", nullable: true } },
-        outputs: { rsi: { kind: "series", values: ohlcvData.map(() => 1) } },
-        visual: null,
-      };
+    export function createIndicator({}) {
+      const outputSchema = {
+        rsi: { kind: "scalar", valueType: "string", nullable: true },
+      } as const;
+      function run() { return { rsi: 1 }; }
+      function visual() { return null; }
+      return { outputSchema, run, visual };
     }
-  `);
+  `, { barCount: 1 });
   assert.equal(malformed.ok, false);
   if (!malformed.ok) assert.match(malformed.errors.join("\\n"), /Output schema 'rsi'/);
 });
 
 test("compiles and validates every public ChartBuilder primitive", async () => {
   const result = await compileContract(`
-    export function run({ ChartGenerator, ohlcvData }) {
-      const bars = ohlcvData.slice(0, 3);
-      const timeline = bars.map((bar) => bar.time);
-      const generator = new ChartGenerator();
-      const chart = generator.createChart({
-        id: "all-primitives",
-        title: "All primitives",
-        timeline,
-      });
+    export function createIndicator({ ChartGenerator }) {
+      const outputSchema = {} as const;
+      function run() { return {}; }
+      function visual<TTime extends number>(
+        allTimes: readonly TTime[],
+      ) {
+        const timeline = allTimes.slice(0, 3);
+        const bars = timeline.map((time) => ({
+          time, open: 1, high: 2, low: 0, close: 1, volume: 1,
+        }));
+        const generator = new ChartGenerator();
+        const chart = generator.createChart({
+          id: "all-primitives",
+          title: "All primitives",
+          timeline,
+        });
 
-      chart.bars(bars, { id: "bars" });
-      chart.line([1, 2, 3], { id: "line" });
-      chart.step([1, 2, 3], { id: "step" });
-      chart.dots([1, 2, 3], { id: "dots" });
-      chart.area([1, 2, 3], { id: "area" });
-      chart.histogram([1, -2, 3], { id: "histogram" });
-      chart.band([3, 4, 5], [1, 2, 3], { id: "band" });
-      chart.profile([{
-        id: "profile-instance",
-        bins: [{ low: 1, high: 2, value: 3 }],
-        placement: { type: "edge", side: "right" },
-      }], { id: "profile" });
-      chart.priceLine(2, { id: "price-line" });
-      chart.timeLine(timeline[1]!, { id: "time-line" });
-      chart.custom([1, 2, 3], { id: "custom" }, (context) => {
-        context.line(context.data.map((value, index) =>
-          value === null ? null : { time: context.times[index]!, value },
-        ));
-      });
-
-      return { schemaVersion: 1, outputs: {}, visual: generator.build() };
+        chart.bars(bars, { id: "bars" });
+        chart.line([1, 2, 3], { id: "line" });
+        chart.step([1, 2, 3], { id: "step" });
+        chart.dots([1, 2, 3], { id: "dots" });
+        chart.area([1, 2, 3], { id: "area" });
+        chart.histogram([1, -2, 3], { id: "histogram" });
+        chart.band([3, 4, 5], [1, 2, 3], { id: "band" });
+        chart.profile([{
+          id: "profile-instance",
+          bins: [{ low: 1, high: 2, value: 3 }],
+          placement: { type: "edge", side: "right" },
+        }], { id: "profile" });
+        chart.priceLine(2, { id: "price-line" });
+        chart.timeLine(timeline[1]!, { id: "time-line" });
+        chart.custom([1, 2, 3], { id: "custom" }, (context) => {
+          context.line(context.data.map((value, index) =>
+            value === null ? null : { time: context.times[index]!, value },
+          ));
+        });
+        return generator.build();
+      }
+      return { outputSchema, run, visual };
     }
   `);
 
@@ -351,7 +358,7 @@ test("compiles and validates every public ChartBuilder primitive", async () => {
 });
 
 test("reports syntax errors without executing a contract", async () => {
-  const result = await compileContract("export function run( {");
+  const result = await compileContract("export function createIndicator( {");
 
   assert.equal(result.ok, false);
   if (result.ok) return;
@@ -360,13 +367,18 @@ test("reports syntax errors without executing a contract", async () => {
 
 test("strictly type-checks ChartGenerator primitives before execution", async () => {
   const result = await compileContract(`
-    export function run({ ChartGenerator }) {
-      const chart = new ChartGenerator();
-      chart.createChart({ id: "price", title: "Price" }).line([1, 2], {
-        id: "close",
-        unsupportedOption: true,
-      });
-      return { schemaVersion: 1, outputs: {}, visual: chart.build() };
+    export function createIndicator({ ChartGenerator }) {
+      const outputSchema = {} as const;
+      function run() { return {}; }
+      function visual(timeline: readonly number[]) {
+        const chart = new ChartGenerator();
+        chart.createChart({ id: "price", title: "Price", timeline }).line([1, 2], {
+          id: "close",
+          unsupportedOption: true,
+        });
+        return chart.build();
+      }
+      return { outputSchema, run, visual };
     }
   `);
 
@@ -388,28 +400,24 @@ test("compiles calculation and visual code together with the compiler-provided Z
       return C.map((value) => value * 2);
     }
 
-    export function run({ ChartGenerator, ohlcvData }) {
-      const values = calculate({
-        C: ohlcvData.map((bar) => bar.close),
-      });
-      const chart = new ChartGenerator();
-      chart.createChart({
-        id: "calculation-and-visual",
-        title: "Calculation and visual",
-        timeline: ohlcvData.map((bar) => bar.time),
-      }).line(values, { id: "doubled-close", label: "Doubled close" });
-      return {
-        schemaVersion: 1,
-        outputs: {
-          doubledClose: {
-            kind: "series",
-            values: values.map((value) =>
-              value === null || Number.isFinite(value) ? value : null,
-            ),
-          },
-        },
-        visual: chart.build(),
-      };
+    export function createIndicator({ ChartGenerator }) {
+      const outputSchema = {
+        doubledClose: { kind: "series", valueType: "number", nullable: false },
+      } as const;
+      function run({ bar }) {
+        const [value] = calculate({ C: [bar.close] });
+        return { doubledClose: value! };
+      }
+      function visual(timeline: readonly number[], series: Readonly<Record<string, readonly (number | null)[]>>) {
+        const chart = new ChartGenerator();
+        chart.createChart({
+          id: "calculation-and-visual",
+          title: "Calculation and visual",
+          timeline,
+        }).line(series.doubledClose!, { id: "doubled-close", label: "Doubled close" });
+        return chart.build();
+      }
+      return { outputSchema, run, visual };
     }
   `);
 
@@ -421,17 +429,13 @@ test("compiles calculation and visual code together with the compiler-provided Z
 
 test("accepts output-only contracts with a null visual", async () => {
   const result = await compileContract(`
-    export function run({ ohlcvData }) {
-      return {
-        schemaVersion: 1,
-        outputs: {
-          close: {
-            kind: "series",
-            values: ohlcvData.map((bar) => bar.close),
-          },
-        },
-        visual: null,
-      };
+    export function createIndicator({}) {
+      const outputSchema = {
+        close: { kind: "series", valueType: "number", nullable: false },
+      } as const;
+      function run({ bar }) { return { close: bar.close }; }
+      function visual() { return null; }
+      return { outputSchema, run, visual };
     }
   `);
 
@@ -441,23 +445,39 @@ test("accepts output-only contracts with a null visual", async () => {
   assert.equal(result.result.outputs.close?.values.length, 1_000);
 });
 
-test("requires a run(context) export", async () => {
+test("requires a createIndicator(context) export", async () => {
   const result = await compileContract("export const answer = 42;");
 
   assert.equal(result.ok, false);
   if (result.ok) return;
-  assert.match(result.errors[0] ?? "", /export a run/);
+  assert.match(result.errors[0] ?? "", /v3 createIndicator/);
+});
+
+test("rejects legacy run contracts claiming schema versions 1, 2, or 3", async () => {
+  for (const schemaVersion of [1, 2, 3]) {
+    const result = await compileContract(`
+      export function run() {
+        return {
+          schemaVersion: ${schemaVersion},
+          ${schemaVersion >= 2 ? 'outputSchema: {},' : ""}
+          outputs: {},
+          visual: null,
+        };
+      }
+    `);
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.match(result.errors.join("\n"), /v3 createIndicator/);
+  }
 });
 
 test("rejects dynamically imported contract dependencies", async () => {
   const result = await compileContract(`
-    export async function run({ ChartGenerator }) {
+    export async function createIndicator({ ChartGenerator }) {
       await import("node:fs");
-      return {
-        schemaVersion: 1,
-        outputs: {},
-        visual: new ChartGenerator().build(),
-      };
+      const outputSchema = {} as const;
+      function run() { return {}; }
+      function visual() { return new ChartGenerator().build(); }
+      return { outputSchema, run, visual };
     }
   `);
 
@@ -468,12 +488,13 @@ test("rejects dynamically imported contract dependencies", async () => {
 
 test("rejects malformed visual documents", async () => {
   const result = await compileContract(`
-    export function run({}) {
-      return {
-        schemaVersion: 1,
-        outputs: {},
-        visual: { schemaVersion: 1, charts: [{ id: "broken" }] },
-      } as unknown as import("./types.js").IndicatorContractResult;
+    export function createIndicator({}) {
+      const outputSchema = {} as const;
+      function run() { return {}; }
+      function visual() {
+        return { schemaVersion: 1, charts: [{ id: "broken" }] } as unknown as import("open-charts").ChartDocument;
+      }
+      return { outputSchema, run, visual };
     }
   `);
 
@@ -484,12 +505,13 @@ test("rejects malformed visual documents", async () => {
 
 test("requires a meaningful visual with aligned, increasing series data", async () => {
   const noCharts = await compileContract(`
-    export function run({}) {
-      return {
-        schemaVersion: 1,
-        outputs: {},
-        visual: { schemaVersion: 1, charts: [] },
-      } as unknown as import("./types.js").IndicatorContractResult;
+    export function createIndicator({}) {
+      const outputSchema = {} as const;
+      function run() { return {}; }
+      function visual() {
+        return { schemaVersion: 1, charts: [] } as unknown as import("open-charts").ChartDocument;
+      }
+      return { outputSchema, run, visual };
     }
   `);
   assert.equal(noCharts.ok, false);
@@ -497,11 +519,11 @@ test("requires a meaningful visual with aligned, increasing series data", async 
   assert.match(noCharts.errors[0] ?? "", /at least one chart/);
 
   const unaligned = await compileContract(`
-    export function run({}) {
-      return {
-        schemaVersion: 1,
-        outputs: {},
-        visual: {
+    export function createIndicator({}) {
+      const outputSchema = {} as const;
+      function run() { return {}; }
+      function visual() {
+        return {
           schemaVersion: 1,
           charts: [{
             id: "indicator",
@@ -511,8 +533,9 @@ test("requires a meaningful visual with aligned, increasing series data", async 
               { id: "two", label: "Two", color: "yellow", type: "line", data: [{ time: 2, value: 2 }] },
             ],
           }],
-        },
-      } as unknown as import("./types.js").IndicatorContractResult;
+        } as unknown as import("open-charts").ChartDocument;
+      }
+      return { outputSchema, run, visual };
     }
   `);
   assert.equal(unaligned.ok, false);
@@ -520,9 +543,9 @@ test("requires a meaningful visual with aligned, increasing series data", async 
   assert.match(unaligned.errors[0] ?? "", /not aligned with the chart timeline/);
 });
 
-test("rejects bare ChartDocument returns without a legacy adapter", async () => {
+test("rejects bare ChartDocument returns instead of a v3 factory", async () => {
   const result = await compileContract(`
-    export function run({ ChartGenerator }) {
+    export function createIndicator({ ChartGenerator }) {
       return new ChartGenerator().build();
     }
   `);
@@ -531,84 +554,59 @@ test("rejects bare ChartDocument returns without a legacy adapter", async () => 
   if (result.ok) return;
   assert.match(
     result.errors.join("\n"),
-    /IndicatorContractResult|schemaVersion|outputs|visual/i,
+    /createIndicator|outputSchema|schemaVersion|outputs|visual|ChartDocument|IncrementalIndicatorInstance/i,
   );
 });
 
-test("rejects output series that are unaligned, malformed, or non-finite", async () => {
-  const unaligned = await compileContract(`
-    export function run({ ohlcvData }) {
-      return {
-        schemaVersion: 1,
-        outputs: {
-          short: { kind: "series", values: ohlcvData.slice(1).map(() => null) },
-        },
-        visual: null,
-      };
+test("rejects invalid v3 emissions and output keys", async () => {
+  const invalidEmission = await compileContract(`
+    export function createIndicator({}) {
+      const outputSchema = {
+        value: { kind: "series", valueType: "number", nullable: true },
+      } as const;
+      function run() { return { value: [1, 2] as any }; }
+      function visual() { return null; }
+      return { outputSchema, run, visual };
     }
-  `);
-  assert.equal(unaligned.ok, false);
-  if (unaligned.ok) return;
-  assert.match(unaligned.errors.join("\n"), /expected 1000 values/);
-
-  const malformed = await compileContract(`
-    export function run({ ohlcvData }) {
-      return {
-        schemaVersion: 1,
-        outputs: {
-          invalid: { kind: "scalar", values: ohlcvData.map(() => null) },
-        },
-        visual: null,
-      };
-    }
-  `);
-  assert.equal(malformed.ok, false);
-  if (malformed.ok) return;
-  assert.match(malformed.errors.join("\n"), /series output/);
+  `, { barCount: 1 });
+  assert.equal(invalidEmission.ok, false);
+  if (!invalidEmission.ok) assert.match(invalidEmission.errors.join("\n"), /invalid value/);
 
   const invalidKey = await compileContract(`
-    export function run({ ohlcvData }) {
-      return {
-        schemaVersion: 1,
-        outputs: {
-          "macd-line": { kind: "series", values: ohlcvData.map(() => null) },
-        },
-        visual: null,
-      };
+    export function createIndicator({}) {
+      const outputSchema = {
+        "macd-line": { kind: "series", valueType: "number", nullable: true },
+      } as const;
+      function run() { return { "macd-line": null }; }
+      function visual() { return null; }
+      return { outputSchema, run, visual };
     }
-  `);
+  `, { barCount: 1 });
   assert.equal(invalidKey.ok, false);
-  if (invalidKey.ok) return;
-  assert.match(invalidKey.errors.join("\n"), /Output key.*invalid/);
+  if (!invalidKey.ok) assert.match(invalidKey.errors.join("\n"), /Output schema key.*invalid/);
 
   const nonFinite = await compileContract(`
-    export function run({ ohlcvData }) {
-      return {
-        schemaVersion: 1,
-        outputs: {
-          invalid: {
-            kind: "series",
-            values: ohlcvData.map((_, index) => index === 0 ? NaN : null),
-          },
-        },
-        visual: null,
-      };
+    export function createIndicator({}) {
+      const outputSchema = {
+        value: { kind: "series", valueType: "number", nullable: false },
+      } as const;
+      function run() { return { value: NaN }; }
+      function visual() { return null; }
+      return { outputSchema, run, visual };
     }
-  `);
+  `, { barCount: 1 });
   assert.equal(nonFinite.ok, false);
-  if (nonFinite.ok) return;
-  assert.match(nonFinite.errors.join("\n"), /non-finite or invalid value/);
+  if (!nonFinite.ok) assert.match(nonFinite.errors.join("\n"), /invalid value/);
 });
 
 test("rejects static imports because the runtime supplies its dependencies", async () => {
   const result = await compileContract(`
     import { ChartGenerator } from "open-charts";
-    export function run() {
-      return {
-        schemaVersion: 1,
-        outputs: {},
-        visual: new ChartGenerator().build(),
-      };
+    export function createIndicator({}) {
+      const outputSchema = {} as const;
+      function run() { return {}; }
+      function visual() { return new ChartGenerator().build(); }
+      return { outputSchema, run, visual };
     }
   `);
 

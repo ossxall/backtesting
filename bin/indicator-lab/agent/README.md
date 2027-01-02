@@ -271,15 +271,15 @@ explicit `nullable` boolean. Output keys are stable identifiers matching
 `^[A-Za-z][A-Za-z0-9_]*$`; visual primitive IDs are not output keys, and an
 output does not need to be plotted.
 
-Existing v1/v2 contracts remain supported on their legacy `run(context)` path;
-do not migrate them unless explicitly asked, and never export both entry points.
-A bare `ChartDocument` is rejected. Avoid local files or unavailable runtime
-dependencies. The compiler permits `zod` as the only import. Missing dependencies
-or unsupported contract shapes are reported as compiler diagnostics. Quick Edit
-uses the compiler only; it does not run generated TypeScript tests. Invalid output
-can receive at most one correction attempt, and an unvalidated result is never
-offered for application. Review the before/after diff, then explicitly apply the
-result (only while the editor still matches the submitted snapshot) or download it.
+Only v3 contracts are accepted for new compilation and publication; legacy v1/v2
+contracts are not accepted by the compiler. A bare `ChartDocument` is rejected.
+Avoid local files or unavailable runtime dependencies. The compiler permits
+`zod` as the only import. Missing dependencies or unsupported contract shapes
+are reported as compiler diagnostics. Quick Edit uses the compiler only; it does
+not run generated TypeScript tests. Invalid output can receive at most one
+correction attempt, and an unvalidated result is never offered for application.
+Review the before/after diff, then explicitly apply the result (only while the
+editor still matches the submitted snapshot) or download it.
 
 ## Workflow
 

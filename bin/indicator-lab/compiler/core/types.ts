@@ -4,11 +4,6 @@ export type IndicatorBar = Readonly<
   Pick<OHLCV, "open" | "high" | "low" | "close" | "volume" | "time">
 >;
 
-export interface ContractContext {
-  readonly ChartGenerator: typeof import("open-charts").ChartGenerator;
-  readonly ohlcvData: readonly OHLCV[];
-}
-
 export interface IndicatorFactoryContext {
   readonly ChartGenerator: typeof import("open-charts").ChartGenerator;
 }
@@ -37,19 +32,6 @@ export type IndicatorOutputSchemaMap = Readonly<
   Record<string, IndicatorOutputSchema>
 >;
 
-export interface IndicatorContractResultV1 {
-  readonly schemaVersion: 1;
-  readonly outputs: Readonly<Record<string, IndicatorSeriesOutput>>;
-  readonly visual: ChartDocument | null;
-}
-
-export interface IndicatorContractResultV2 {
-  readonly schemaVersion: 2;
-  readonly outputSchema: IndicatorOutputSchemaMap;
-  readonly outputs: Readonly<Record<string, IndicatorSeriesOutput>>;
-  readonly visual: ChartDocument | null;
-}
-
 export interface IndicatorContractResultV3 {
   readonly schemaVersion: 3;
   readonly outputSchema: IndicatorOutputSchemaMap;
@@ -57,10 +39,7 @@ export interface IndicatorContractResultV3 {
   readonly visual: ChartDocument | null;
 }
 
-export type IndicatorContractResult =
-  | IndicatorContractResultV1
-  | IndicatorContractResultV2
-  | IndicatorContractResultV3;
+export type IndicatorContractResult = IndicatorContractResultV3;
 
 export interface IncrementalIndicatorInstance {
   readonly outputSchema: IndicatorOutputSchemaMap;

@@ -227,13 +227,9 @@ async fn validate_with_compiler(
             .get("schemaVersion")
             .and_then(serde_json::Value::as_i64)
             .and_then(|version| i16::try_from(version).ok())
-            .filter(|version| (1..=CONTRACT_SCHEMA_VERSION).contains(version))
+            .filter(|version| is_supported_publication_schema_version(*version))
             .ok_or_else(ApiError::compiler_unavailable)?;
-        let expected_keys: &[&str] = if schema_version == 1 {
-            &["schemaVersion", "outputs", "visual"]
-        } else {
-            &["schemaVersion", "outputSchema", "outputs", "visual"]
-        };
+        let expected_keys: &[&str] = &["schemaVersion", "outputSchema", "outputs", "visual"];
         if compiled.len() != expected_keys.len()
             || expected_keys.iter().any(|key| !compiled.contains_key(*key))
             || compiled
@@ -244,31 +240,27 @@ async fn validate_with_compiler(
         {
             return Err(ApiError::compiler_unavailable());
         }
-        let output_schema = if schema_version >= 2 {
-            let schema = compiled
-                .get("outputSchema")
-                .ok_or_else(ApiError::compiler_unavailable)?;
-            if !is_valid_output_schema(schema) {
-                return Err(ApiError::compiler_unavailable());
-            }
-            let Some(schema_keys) = schema.as_object() else {
-                return Err(ApiError::compiler_unavailable());
-            };
-            let Some(output_keys) = compiled
-                .get("outputs")
-                .and_then(serde_json::Value::as_object)
-            else {
-                return Err(ApiError::compiler_unavailable());
-            };
-            if schema_keys.len() != output_keys.len()
-                || schema_keys.keys().any(|key| !output_keys.contains_key(key))
-            {
-                return Err(ApiError::compiler_unavailable());
-            }
-            Some(schema.clone())
-        } else {
-            None
+        let schema = compiled
+            .get("outputSchema")
+            .ok_or_else(ApiError::compiler_unavailable)?;
+        if !is_valid_output_schema(schema) {
+            return Err(ApiError::compiler_unavailable());
+        }
+        let Some(schema_keys) = schema.as_object() else {
+            return Err(ApiError::compiler_unavailable());
         };
+        let Some(output_keys) = compiled
+            .get("outputs")
+            .and_then(serde_json::Value::as_object)
+        else {
+            return Err(ApiError::compiler_unavailable());
+        };
+        if schema_keys.len() != output_keys.len()
+            || schema_keys.keys().any(|key| !output_keys.contains_key(key))
+        {
+            return Err(ApiError::compiler_unavailable());
+        }
+        let output_schema = Some(schema.clone());
         return Ok((schema_version, output_schema));
     }
 
@@ -380,6 +372,10 @@ fn validate_contract_source(source: &str) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+fn is_supported_publication_schema_version(version: i16) -> bool {
+    version == CONTRACT_SCHEMA_VERSION
 }
 
 fn hash_source(source: &str) -> String {
@@ -599,13 +595,21 @@ mod tests {
 
     #[test]
     fn source_must_be_present_and_within_the_limit() {
-        assert!(validate_contract_source("export function run() {}").is_ok());
+        assert!(validate_contract_source("export function createIndicator() {}").is_ok());
         assert!(validate_contract_source("  ").is_err());
         assert!(validate_contract_source(&"x".repeat(MAX_CONTRACT_CHARACTERS + 1)).is_err());
     }
 
     #[test]
-    fn compiler_output_schema_must_use_the_v2_descriptor_shape() {
+    fn new_publications_only_accept_contract_schema_v3() {
+        assert!(is_supported_publication_schema_version(3));
+        assert!(!is_supported_publication_schema_version(1));
+        assert!(!is_supported_publication_schema_version(2));
+        assert!(!is_supported_publication_schema_version(4));
+    }
+
+    #[test]
+    fn compiler_output_schema_must_use_the_v3_descriptor_shape() {
         assert!(is_valid_output_schema(&serde_json::json!({
             "rsi": {
                 "kind": "series",

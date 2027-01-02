@@ -33,9 +33,8 @@ New contracts use the incremental v3 protocol:
 - `run` and `visual` may be synchronous or asynchronous. The host awaits each `run` before
   sending the next bar, preserving chronological order.
 
-The compiler keeps existing v1/v2 contracts on the legacy `run({ ChartGenerator, ohlcvData })`
-path. Do not export both `run` and `createIndicator`. When editing an existing v1/v2 contract,
-preserve its protocol unless migration to v3 is explicitly requested.
+The compiler accepts only v3 factory contracts. Do not export a top-level `run` function or
+preserve the legacy `run({ ChartGenerator, ohlcvData })` protocol when editing a contract.
 
 Write only `contract.ts` at the root of the provided implementation directory. Include both
 calculation and chart-generation logic; do not import or depend on separate implementation or
