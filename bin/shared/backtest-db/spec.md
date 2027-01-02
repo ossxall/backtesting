@@ -12,7 +12,7 @@ La biblioteca debe:
 - Conservar timestamps como enteros signed int64 en nanosegundos, sin conversión a `number`.
 - Tratar el payload como bytes opacos, sin imponer un esquema como OHLCV.
 - Admitir payloads de hasta 16 MiB por registro.
-- Permitir que un cursor externo se posicione en un `timeNs` exacto y lea ventanas temporales de replay hacia delante y atrás.
+- Permitir que un cursor externo se posicione en un `timeNs` exacto y lea ventanas temporales de replay hacia delante y atrás, con pasos configurables.
 - Hacer que la búsqueda exacta tenga coste acotado por un índice disperso; un índice hash O(1) esperado solo se añadirá si los benchmarks justifican su coste.
 - Mantener memoria acotada por los límites de lote y la caché, no por el tamaño total de los payloads.
 - Recuperarse de una terminación durante una escritura sin exponer registros incompletos.
@@ -119,10 +119,11 @@ La creación y apertura se exponen como funciones del paquete, por ejemplo `crea
 - Los límites por timestamp y por índice no pueden combinarse en una misma llamada.
 - Un resultado vacío se representa con arrays vacíos, no con error.
 - `readBatches()` es un recorrido hacia delante y conserva el snapshot del lector. Un cursor externo de replay conserva un `windowStartNs` y solicita cada ventana mediante `readBatches({ fromTime, toTime })`.
-- Las ventanas son intervalos semiabiertos `[fromTime, toTime)`. El paso predeterminado del replay es `60_000_000_000n` ns (un minuto).
-- `seekExact(T)` verifica que exista exactamente el timestamp `T` y deja el replay anclado allí; si no existe, no se sustituye silenciosamente por el timestamp siguiente. El primer `next()` lee `[T, T + stepNs)`; el primer `prev()` lee `[T - stepNs, T)`. Después, cada llamada desplaza la ventana mostrada en `+stepNs` o `-stepNs`. Los límites semiabiertos evitan duplicar registros entre ventanas adyacentes.
-- `prev()` no recorre físicamente los registros al revés: busca el inicio temporal de la ventana anterior con el índice disperso y lee esa ventana hacia delante. Una ventana vacía no es un error y una ventana que alcanza un extremo del dataset puede ser parcial.
-- El cursor conserva timestamps de ventana, no offsets físicos como estado público. Cada ventana se procesa por lotes; su coste es O(log C + S + R), más los bytes leídos, donde R es el número de registros de esa ventana.
+- El cursor externo acepta `stepNs` como `bigint` entre `1n` y `86_400_000_000_000n` (un día); el valor predeterminado es `60_000_000_000n` (un minuto). El paso no forma parte del índice ni requiere reconstruirlo.
+- Las ventanas son intervalos semiabiertos `[fromTime, toTime)`. `seekExact(T)` verifica que exista exactamente `T` y carga la ventana inicial `[T, T + stepNs)`; si `T` no existe, no se sustituye silenciosamente por el timestamp siguiente.
+- `next()` desplaza el inicio de la ventana en `+stepNs` y carga la nueva ventana; `prev()` lo desplaza en `-stepNs`. Por tanto, tras posicionarse en `T`, la ventana inicial es `[T, T + stepNs)`, la siguiente es `[T + stepNs, T + 2 * stepNs)` y la anterior es `[T - stepNs, T)`. Los límites semiabiertos evitan duplicar u omitir registros entre ventanas adyacentes.
+- `prev()` no recorre físicamente los registros al revés: busca el inicio temporal de la ventana anterior con el índice disperso y lee esa ventana hacia delante. Una ventana vacía no es un error y una ventana que alcanza un extremo del dataset puede ser parcial. Los límites se calculan con `bigint` y se recortan al dominio de timestamps `[INT64_MIN, INT64_MAX + 1n)`; `INT64_MAX + 1n` se permite como límite superior exclusivo. Nunca deben desbordar ni envolver.
+- El cursor conserva `windowStartNs` y `stepNs`, no offsets físicos como estado público. Cada ventana se procesa por lotes; su coste es O(log C + S + R), más los bytes leídos, donde R es el número de registros de esa ventana. Un paso de 1 ns puede devolver como máximo un registro por la unicidad de timestamps; una ventana de un día puede contener muchos registros y debe seguir leyéndose en lotes.
 
 ## 5. Organización en disco
 
@@ -213,7 +214,7 @@ La recuperación debe ser idempotente: repetirla no duplica registros ni altera 
 - Una instancia escritora mantiene un lock exclusivo del dataset.
 - Los lectores capturan una generación confirmada al abrirse; ven un snapshot estable.
 - Un lector ya abierto no incorpora commits posteriores a su snapshot. Para verlos, se abre otro lector.
-- Un cursor externo queda ligado al lector/snapshot con el que se creó. Si se persiste una posición para reanudar después, debe guardarse también la generación, el timestamp de anclaje o inicio de ventana, el inicio de la ventana actual y `stepNs`.
+- Un cursor externo queda ligado al lector/snapshot con el que se creó. Si se persiste una posición para reanudar después, debe guardarse también la generación, `windowStartNs` y `stepNs`.
 - `close()` libera handles, locks y cachés. Debe ser idempotente.
 - El cierre sin `commit()` descarta la visibilidad de los datos pendientes; el comportamiento exacto de los bytes residuales se resuelve mediante recuperación.
 - La API distingue “flush” de buffers y “commit” visible/durable; no se debe usar ambos términos como sinónimos.
@@ -223,6 +224,7 @@ La recuperación debe ser idempotente: repetirla no duplica registros ni altera 
 La biblioteca debe rechazar explícitamente:
 
 - Timestamps que no sean `bigint`, que salgan de int64, que estén repetidos o que no sean crecientes.
+- Un `stepNs` de replay que no sea `bigint` o no esté en el intervalo inclusivo de `1n` a `86_400_000_000_000n`.
 - Payloads de tipo incorrecto o mayores al máximo configurado.
 - Índices de lote inválidos, límites negativos y combinaciones incompatibles de filtros.
 - Headers, longitudes, offsets, checksums o versiones de formato inconsistentes.
@@ -239,7 +241,7 @@ La v1 no se considera completa hasta cubrir:
 - Payloads binarios con bytes nulos y contenido que no sea UTF-8.
 - `append`, lotes síncronos y asíncronos, varios commits y append después de reabrir.
 - Búsqueda exacta al principio, centro, final y para claves ausentes; `findExactIndex` debe devolver el índice correcto y verificar igualdad, no solo el límite inferior.
-- Replay desde un seek exacto con `next()`/`prev()` de un minuto, incluidas ventanas que cruzan segmentos, no contienen registros o caen en los límites del dataset.
+- Replay desde un seek exacto con pasos de 1 ns, 1 minuto y 1 día; incluir ventanas que cruzan segmentos, no contienen registros o caen en los límites del dataset.
 - Verificar que ventanas semiabiertas adyacentes no repitan ni omitan registros y que `prev()` devuelva los registros en orden cronológico.
 - Rangos inclusivos/exclusivos, lotes cruzando límites de segmento y el último lote parcial.
 - Límite de memoria de lectura/escritura bajo cargas largas, incluidos datasets mucho mayores que la RAM; medir RSS además de throughput.
@@ -258,9 +260,8 @@ Los benchmarks deben separar append, commit por lote, lectura secuencial, rangos
 ## 11. Decisiones pendientes antes de fijar el formato binario
 
 1. ¿Se necesita el hash persistente para cumplir latencias de seek exacto, o basta el índice disperso con `indexStride` e `indexIntervalBytes` medidos?
-2. ¿El seek exacto muestra inicialmente solo el registro de `T` hasta que se pulse `next()`/`prev()`, o también una ventana temporal?
-3. ¿Qué valores iniciales de paso, lote, segmento, caché y límites entre checkpoints se elegirán tras medir cargas reales?
-4. ¿Qué garantías de durabilidad se esperan por defecto: cada `commit()` con `fsync`, o un modo de menor latencia configurable?
-5. ¿Se requiere comprimir payloads? La propuesta deja v1 sin compresión para preservar escritura y acceso aleatorio sencillos.
-6. ¿Qué algoritmo y endianess tendrá el checksum? El formato mostrado aún no los fija.
-7. ¿Se necesita importar registros desordenados? La propuesta los rechaza en v1 para conservar la semántica y eficiencia de rangos.
+2. ¿Qué valores iniciales de lote, segmento, caché y límites entre checkpoints se elegirán tras medir cargas reales?
+3. ¿Qué garantías de durabilidad se esperan por defecto: cada `commit()` con `fsync`, o un modo de menor latencia configurable?
+4. ¿Se requiere comprimir payloads? La propuesta deja v1 sin compresión para preservar escritura y acceso aleatorio sencillos.
+5. ¿Qué algoritmo y endianess tendrá el checksum? El formato mostrado aún no los fija.
+6. ¿Se necesita importar registros desordenados? La propuesta los rechaza en v1 para conservar la semántica y eficiencia de rangos.
