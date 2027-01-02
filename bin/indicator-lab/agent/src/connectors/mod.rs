@@ -23,7 +23,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_RESPONSE_BYTES: usize = 3 * 1_048_576;
+const MAX_RESPONSE_BYTES: usize = 12 * 1_048_576;
+
+fn response_exceeds_size_limit(size: usize) -> bool {
+    size > MAX_RESPONSE_BYTES
+}
 
 pub(crate) fn env_string(name: &str, default: &str) -> Result<String> {
     match env::var(name) {
@@ -368,7 +372,7 @@ impl AiClient {
                 }
             };
             let Some(chunk) = chunk else { break };
-            if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            if response_exceeds_size_limit(bytes.len().saturating_add(chunk.len())) {
                 eprintln!(
                     "[indicator-agent] {provider_name} response rejected: {phase} (streamed size exceeds {} bytes)",
                     MAX_RESPONSE_BYTES
@@ -471,7 +475,7 @@ async fn read_streaming_chat_response(
             }
         };
         response_bytes = response_bytes.saturating_add(chunk.len());
-        if response_bytes > MAX_RESPONSE_BYTES {
+        if response_exceeds_size_limit(response_bytes) {
             eprintln!(
                 "[indicator-agent] {provider_name} streaming response rejected: {phase} (streamed size exceeds {} bytes)",
                 MAX_RESPONSE_BYTES
@@ -601,7 +605,7 @@ impl ChatSseDecoder {
             }
         }
         self.pending_line.extend_from_slice(&bytes[line_start..]);
-        if self.pending_line.len() > MAX_RESPONSE_BYTES {
+        if response_exceeds_size_limit(self.pending_line.len()) {
             bail!("the AI provider sent an oversized streaming event line");
         }
         Ok(events)
@@ -1141,6 +1145,13 @@ fn describe_http_error(body: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn provider_response_size_limit_is_twelve_mib_and_inclusive() {
+        assert_eq!(MAX_RESPONSE_BYTES, 12 * 1_048_576);
+        assert!(!response_exceeds_size_limit(MAX_RESPONSE_BYTES));
+        assert!(response_exceeds_size_limit(MAX_RESPONSE_BYTES + 1));
+    }
 
     #[test]
     fn extracts_text_from_string_or_text_blocks() {

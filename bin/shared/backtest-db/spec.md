@@ -101,6 +101,7 @@ La creación y apertura se exponen como funciones del paquete, por ejemplo `crea
 - La entrada de `appendBatch` se consume una sola vez; no se retiene el lote completo si puede escribirse por partes.
 - El escritor controla el buffer por bytes además de por número de registros.
 - Las lecturas se limitan por `maxBatchBytes` y `maxBatchRecords`. Un registro que por sí solo supere el límite del lote, pero respete `maxPayloadBytes`, se devuelve como el único registro de ese lote.
+- Como `offsets` usa `Uint32Array`, el payload concatenado de un lote no puede superar `2^32 - 1` bytes.
 - `offsets[i]` y `lengths[i]` identifican el payload `i` dentro de `payloads`.
 - El payload devuelto por defecto pertenece al lote y no debe depender de que el lector mantenga abierta una vista interna reutilizable.
 - Los límites por timestamp y por índice no pueden combinarse en una misma llamada.
@@ -137,12 +138,14 @@ La longitud se valida antes de reservar o leer memoria. El checksum detecta corr
 
 ### Índices
 
-Se mantienen dos índices con propósitos distintos:
+Se mantienen dos índices porque la búsqueda exacta y los rangos tienen necesidades distintas:
 
-1. **Índice hash persistente:** `timeNs -> ubicación del registro` para `get(timeNs)`. Debe usar buckets/páginas con división cuando sea necesario y mantener un factor de ocupación acotado. Su complejidad contractual es O(1) esperado, no O(1) en peor caso.
-2. **Índice ordenado disperso:** checkpoints de timestamp e índice de fila, para buscar límites y recorrer rangos sin cargar todos los timestamps. La búsqueda local desde el checkpoint debe permanecer acotada por el `indexStride` configurado.
+1. **Hash persistente paginado:** `timeNs -> (segmentId, recordOffset)` para `get(timeNs)`. Debe ser dinámico, mantener una ocupación acotada y dividir buckets al crecer (por ejemplo, hashing extensible con directorio paginado). El directorio tiene una profundidad máxima fijada por el ancho del hash de 64 bits, no por N. La búsqueda exacta tiene O(1) esperado en probes/accesos a páginas del índice, no O(1) en el peor caso.
+2. **Índice ordenado disperso:** checkpoints de timestamp e índice de fila, para localizar límites y recorrer rangos. Se busca el checkpoint por timestamp y se escanea hasta `indexStride` filas como máximo. Su coste es O(log(N / indexStride) + indexStride) para ubicar un límite; después, la lectura de R filas es O(R).
 
-La caché de páginas del índice y de bloques de datos es limitada y configurable. Abrir el dataset no debe cargar los payloads completos a memoria.
+El hash se persiste en disco: no se reconstruye ni se carga entero en RAM al abrir. La caché de páginas de índices y datos es limitada y configurable. Cada página de índice debe incluir versión y checksum para detectar escrituras dañadas.
+
+El coste del índice hash crece como O(N). Como presupuesto inicial, reservar aproximadamente 24–40 bytes por registro para clave, referencia, ocupación y espacio libre de buckets; el valor real se mide con el formato y factor de carga elegidos. Esto puede representar decenas de GB por cada mil millones de registros. El tamaño del índice es el costo de ofrecer búsqueda exacta O(1) esperada sin mantener una tabla completa en memoria.
 
 ## 6. Escritura y commits
 
@@ -156,10 +159,13 @@ El escritor agrupa escrituras por bytes y registros. Los límites de lote contro
 
 Un `commit()` confirma todos los registros pendientes. El protocolo debe preservar este orden lógico:
 
-1. Escribir completamente los registros y sincronizar el segmento.
-2. Escribir y sincronizar en el journal el registro de commit y la información necesaria para recuperar el índice.
-3. Aplicar/sincronizar las modificaciones de índices.
-4. Publicar atómicamente la nueva generación del manifiesto y sincronizar el directorio cuando el sistema de archivos lo permita.
+1. Escribir completamente los registros y sincronizar los segmentos.
+2. Añadir al journal la transacción —generación, límites de segmentos y entradas necesarias para reconstruir los índices—, añadir su marcador de commit y sincronizar el journal.
+3. Aplicar las entradas a páginas nuevas del hash y del índice ordenado (copy-on-write); sincronizar las páginas y sus directorios.
+4. Publicar atómicamente el manifiesto de la nueva generación, incluyendo los roots de ambos índices y los límites visibles de los segmentos. Sincronizar el directorio cuando el sistema de archivos lo permita.
+5. Devolver éxito cuando la generación publicada sea durable según el contrato de `fsync` elegido.
+
+Las páginas de índices referenciadas por generaciones publicadas son inmutables. Así, cada lector conserva los roots de su snapshot y no observa modificaciones parciales de un commit posterior. Las páginas antiguas solo se pueden reclamar cuando ningún lector puede seguir usándolas.
 
 Los detalles de orden de `fsync`, renombrados y recuperación se deben probar en los sistemas de archivos soportados. No se debe anunciar un commit como durable antes de que su estado recuperable haya sido sincronizado.
 
@@ -169,7 +175,8 @@ Al abrir un dataset, la biblioteca compara manifiesto, segmentos y journal:
 
 - Solo se exponen registros hasta el último commit válido.
 - Los bytes parciales o commits incompletos al final se ignoran.
-- Si un commit válido está en el journal, pero el índice derivado quedó incompleto, el índice se actualiza/reconstruye antes de servir consultas.
+- Si un commit válido está en el journal, pero sus páginas de índice o manifiesto quedaron incompletos, la recuperación reproduce la transacción de forma idempotente, publica los nuevos roots y después sirve consultas.
+- Los lectores abiertos antes del commit conservan su snapshot; los lectores nuevos ven la generación recuperada/publicada.
 - Una inconsistencia que no pueda repararse automáticamente produce un error explícito; no se modifica ni elimina silenciosamente el origen.
 
 La recuperación debe ser idempotente: repetirla no duplica registros ni altera el resultado.
