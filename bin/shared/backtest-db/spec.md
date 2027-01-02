@@ -12,7 +12,8 @@ La biblioteca debe:
 - Conservar timestamps como enteros signed int64 en nanosegundos, sin conversión a `number`.
 - Tratar el payload como bytes opacos, sin imponer un esquema como OHLCV.
 - Admitir payloads de hasta 16 MiB por registro.
-- Ofrecer búsqueda exacta por timestamp con coste esperado O(1), y búsqueda ordenada por rango.
+- Permitir posicionarse en un timestamp exacto y navegar en ambas direcciones con un cursor externo.
+- Hacer que la búsqueda exacta tenga coste acotado por un índice disperso; un índice hash O(1) esperado solo se añadirá si los benchmarks justifican su coste.
 - Mantener memoria acotada por los límites de lote y la caché, no por el tamaño total de los payloads.
 - Recuperarse de una terminación durante una escritura sin exponer registros incompletos.
 
@@ -25,6 +26,7 @@ La biblioteca debe:
 - La unidad de visibilidad y recuperación es el `commit`: los registros no confirmados no son visibles para lectores.
 - No se admiten actualizaciones ni borrados de registros ya confirmados. Para corregir datos se crea un dataset nuevo o se incorpora una operación futura de compactación/reconstrucción.
 - Los timestamps fuera del intervalo signed int64 se rechazan.
+- El número de registros y los índices de fila de v1 deben poder representarse como enteros seguros de JavaScript, porque la API los expone como `number`.
 
 La restricción de orden permite recorridos y rangos eficientes. Si se necesitan escrituras fuera de orden o timestamps duplicados, se deberá definir otro modelo de índices antes de ampliar este formato.
 
@@ -34,14 +36,15 @@ La API debe distinguir con claridad estas operaciones:
 
 | Operación | Semántica | Coste objetivo |
 | --- | --- | --- |
-| `get(timeNs)` | Registro con timestamp exactamente igual | O(1) esperado, mediante índice hash persistente |
-| `lowerBoundTime(timeNs)` | Índice del primer timestamp mayor o igual | O(log N) aproximado, mediante índice ordenado disperso |
-| `readRange(fromTime, toTime)` | Registros en `[fromTime, toTime)` | O(log N + R), donde R es el número de registros devueltos |
+| `get(timeNs)` | Registro con timestamp exactamente igual | O(log C + S) para ubicarlo, más el coste de leer el payload |
+| `findExactIndex(timeNs)` | Índice de fila del timestamp exacto, o `undefined` | O(log C + S) |
+| `lowerBoundTime(timeNs)` | Índice del primer timestamp mayor o igual | O(log C + S) |
+| `readRange(fromTime, toTime)` | Registros en `[fromTime, toTime)` | O(log C + S + R), donde R es el número de registros devueltos |
 | `scan()` | Recorrido cronológico por lotes | O(N), lectura secuencial |
 
-O(1) se refiere a la búsqueda exacta por una clave en el índice hash: coste esperado/amortizado y un número esperado constante de accesos a páginas del índice. No es una garantía de tiempo de reloj constante ni de peor caso constante. Leer el payload añade el coste de sus bytes y de la E/S correspondiente.
+`C` es el número de checkpoints y `S` el máximo de registros que se inspeccionan desde un checkpoint. El índice disperso se busca en páginas ordenadas; luego se leen encabezados en orden hasta alcanzar el límite o encontrar el timestamp. La búsqueda exacta compara el timestamp encontrado y devuelve `undefined` si no hay coincidencia. Leer el payload añade el coste de sus bytes y de la E/S correspondiente.
 
-La búsqueda de límites y rangos es distinta de la búsqueda exacta. Para timestamps arbitrarios, no se promete O(1) para encontrar el primer registro igual o posterior.
+La complejidad de búsqueda exacta no es O(1): v1 favorece un índice pequeño y recorridos eficientes sobre una tabla hash por cada registro. Si el coste medido de `findExactIndex` no satisface la carga real, se podrá añadir un hash persistente opcional como decisión de formato futura.
 
 ## 4. API propuesta
 
@@ -65,7 +68,13 @@ export interface CreateOptions {
   maxPayloadBytes?: number; // predeterminado: 16 MiB
   batchBytes?: number;
   batchRecords?: number;
-  indexStride?: number;
+  indexStride?: number; // máximo de registros entre checkpoints
+  indexIntervalBytes?: number; // máximo de bytes de segmento entre checkpoints
+}
+
+export interface OpenOptions {
+  indexCacheBytes?: number;
+  dataCacheBytes?: number;
 }
 
 export interface ReadOptions {
@@ -87,6 +96,7 @@ export interface BacktestWriter {
 export interface BacktestReader {
   readonly length: number;
   get(timeNs: bigint): Promise<BacktestRecord | undefined>;
+  findExactIndex(timeNs: bigint): Promise<number | undefined>;
   lowerBoundTime(timeNs: bigint): Promise<number>;
   readBatch(options?: ReadOptions): Promise<BacktestBatch>;
   readBatches(options?: ReadOptions): AsyncIterable<BacktestBatch>;
@@ -94,18 +104,22 @@ export interface BacktestReader {
 }
 ```
 
-La creación y apertura se exponen como funciones del paquete, por ejemplo `createBacktestDb(path, options)` y `openBacktestDb(path, options)`.
+La creación y apertura se exponen como funciones del paquete, por ejemplo `createBacktestDb(path, options)` y `openBacktestDb(path, options)`. La apertura acepta `OpenOptions` para limitar las cachés del índice y los datos. Los defaults se fijarán mediante benchmarks.
 
 ### Contrato de lotes
 
 - La entrada de `appendBatch` se consume una sola vez; no se retiene el lote completo si puede escribirse por partes.
+- `appendBatch` no confirma datos. Los registros aceptados permanecen pendientes hasta `commit()`. Un fallo de iteración o validación no publica registros; el comportamiento de rollback de la llamada debe quedar definido antes de implementar la API. Como política segura por defecto, tras un fallo el escritor entra en estado fallido, rechaza más escrituras y commits, y debe cerrarse sin confirmar.
+- Si cada lote debe ser una unidad independiente, el llamador invoca `commit()` después de `appendBatch()`. Confirmar cada lote puede aumentar la latencia por sincronización; se pueden confirmar varios lotes juntos si se acepta que se hagan visibles y durables en grupo.
 - El escritor controla el buffer por bytes además de por número de registros.
-- Las lecturas se limitan por `maxBatchBytes` y `maxBatchRecords`. Un registro que por sí solo supere el límite del lote, pero respete `maxPayloadBytes`, se devuelve como el único registro de ese lote.
+- Las lecturas se limitan por `maxBatchBytes` y `maxBatchRecords`. `maxBatchBytes` limita la memoria materializada del lote, incluidos payloads y arrays de columnas. Un registro que por sí solo supere el límite, pero respete `maxPayloadBytes`, se devuelve como el único registro de ese lote.
 - Como `offsets` usa `Uint32Array`, el payload concatenado de un lote no puede superar `2^32 - 1` bytes.
 - `offsets[i]` y `lengths[i]` identifican el payload `i` dentro de `payloads`.
 - El payload devuelto por defecto pertenece al lote y no debe depender de que el lector mantenga abierta una vista interna reutilizable.
 - Los límites por timestamp y por índice no pueden combinarse en una misma llamada.
 - Un resultado vacío se representa con arrays vacíos, no con error.
+- `readBatches()` es un recorrido hacia delante y conserva el snapshot del lector. Un cursor bidireccional externo usa `findExactIndex()`/`lowerBoundTime()` y solicita ventanas con `readBatch()` por índice; puede mantener el lote actual en memoria y cargar el anterior o siguiente al cruzar su límite.
+- El cursor conserva el índice de fila, no un offset físico como estado público. `prev()` localiza el lote anterior desde el índice disperso; no requiere leer el formato de registros hacia atrás.
 
 ## 5. Organización en disco
 
@@ -138,14 +152,24 @@ La longitud se valida antes de reservar o leer memoria. El checksum detecta corr
 
 ### Índices
 
-Se mantienen dos índices porque la búsqueda exacta y los rangos tienen necesidades distintas:
+V1 usa un **índice ordenado disperso paginado**. Cada checkpoint contiene, como mínimo:
 
-1. **Hash persistente paginado:** `timeNs -> (segmentId, recordOffset)` para `get(timeNs)`. Debe ser dinámico, mantener una ocupación acotada y dividir buckets al crecer (por ejemplo, hashing extensible con directorio paginado). El directorio tiene una profundidad máxima fijada por el ancho del hash de 64 bits, no por N. La búsqueda exacta tiene O(1) esperado en probes/accesos a páginas del índice, no O(1) en el peor caso.
-2. **Índice ordenado disperso:** checkpoints de timestamp e índice de fila, para localizar límites y recorrer rangos. Se busca el checkpoint por timestamp y se escanea hasta `indexStride` filas como máximo. Su coste es O(log(N / indexStride) + indexStride) para ubicar un límite; después, la lectura de R filas es O(R).
+```text
+timeNs: int64 signed
+rowIndex: uint64
+segmentId: uint32 (o el ancho fijado por el formato)
+recordOffset: uint64
+```
 
-El hash se persiste en disco: no se reconstruye ni se carga entero en RAM al abrir. La caché de páginas de índices y datos es limitada y configurable. Cada página de índice debe incluir versión y checksum para detectar escrituras dañadas.
+La ubicación física del checkpoint es necesaria: como los registros tienen longitud variable, `rowIndex` por sí solo no permite llegar al registro sin recorrer datos anteriores. Los checkpoints se generan al alcanzar el primero de estos límites: `indexStride` registros o `indexIntervalBytes` bytes de segmento. Esto acota tanto el número de encabezados que se inspeccionan como la distancia física entre checkpoints, incluso con payloads de tamaños distintos; el intervalo físico puede exceder el límite de bytes por, como máximo, un registro.
 
-El coste del índice hash crece como O(N). Como presupuesto inicial, reservar aproximadamente 24–40 bytes por registro para clave, referencia, ocupación y espacio libre de buckets; el valor real se mide con el formato y factor de carga elegidos. Esto puede representar decenas de GB por cada mil millones de registros. El tamaño del índice es el costo de ofrecer búsqueda exacta O(1) esperada sin mantener una tabla completa en memoria.
+Los checkpoints se almacenan en páginas ordenadas y con una estructura jerárquica de búsqueda, para no hacer una búsqueda lineal ni cargar el índice completo en memoria. Desde el checkpoint apropiado se inspeccionan los encabezados en orden, saltando payloads según su longitud. Cada checkpoint y página incluye versión y checksum. El índice se mantiene en disco; sus páginas y las de datos usan cachés limitadas y configurables.
+
+La búsqueda cuesta O(log C + S), donde C es el número de checkpoints y S el máximo de registros examinados desde el checkpoint. Después de posicionarse, rangos y lotes avanzan secuencialmente. El índice contiene una entrada por cada `indexStride` registros como máximo, y puede tener más entradas si se alcanza antes el límite de bytes.
+
+Como referencia de dimensionamiento —no como garantía—, con registros físicos de 64 bytes de media, 500 GB contienen aproximadamente 7.8 mil millones de registros. Checkpoints de 32 bytes cada 256 registros ocuparían cerca de 1 GB, antes de considerar checkpoints adicionales por el límite de bytes. El tamaño real depende del número y la distribución de tamaños de los registros.
+
+No se incluye un hash persistente por defecto. Un hash `timeNs -> (rowIndex, segmentId, recordOffset)` podría reducir el coste esperado del seek exacto a O(1), pero su presupuesto estimado es de 24–40 bytes por registro y añade trabajo de actualización por commit. Solo se añadirá si benchmarks de búsquedas exactas demuestran que el índice disperso no satisface los objetivos.
 
 ## 6. Escritura y commits
 
@@ -160,12 +184,12 @@ El escritor agrupa escrituras por bytes y registros. Los límites de lote contro
 Un `commit()` confirma todos los registros pendientes. El protocolo debe preservar este orden lógico:
 
 1. Escribir completamente los registros y sincronizar los segmentos.
-2. Añadir al journal la transacción —generación, límites de segmentos y entradas necesarias para reconstruir los índices—, añadir su marcador de commit y sincronizar el journal.
-3. Aplicar las entradas a páginas nuevas del hash y del índice ordenado (copy-on-write); sincronizar las páginas y sus directorios.
-4. Publicar atómicamente el manifiesto de la nueva generación, incluyendo los roots de ambos índices y los límites visibles de los segmentos. Sincronizar el directorio cuando el sistema de archivos lo permita.
+2. Añadir al journal la transacción —generación, límites de segmentos y checkpoints nuevos necesarios para reconstruir el índice—, añadir su marcador de commit y sincronizar el journal.
+3. Aplicar los nuevos checkpoints a páginas nuevas del índice ordenado (copy-on-write); sincronizar las páginas y sus directorios.
+4. Publicar atómicamente el manifiesto de la nueva generación, incluyendo el root del índice ordenado y los límites visibles de los segmentos. Sincronizar el directorio cuando el sistema de archivos lo permita.
 5. Devolver éxito cuando la generación publicada sea durable según el contrato de `fsync` elegido.
 
-Las páginas de índices referenciadas por generaciones publicadas son inmutables. Así, cada lector conserva los roots de su snapshot y no observa modificaciones parciales de un commit posterior. Las páginas antiguas solo se pueden reclamar cuando ningún lector puede seguir usándolas.
+Las páginas de índice referenciadas por generaciones publicadas son inmutables. Así, cada lector conserva el root de su snapshot y no observa modificaciones parciales de un commit posterior. Las páginas antiguas solo se pueden reclamar cuando ningún lector puede seguir usándolas.
 
 Los detalles de orden de `fsync`, renombrados y recuperación se deben probar en los sistemas de archivos soportados. No se debe anunciar un commit como durable antes de que su estado recuperable haya sido sincronizado.
 
@@ -186,6 +210,7 @@ La recuperación debe ser idempotente: repetirla no duplica registros ni altera 
 - Una instancia escritora mantiene un lock exclusivo del dataset.
 - Los lectores capturan una generación confirmada al abrirse; ven un snapshot estable.
 - Un lector ya abierto no incorpora commits posteriores a su snapshot. Para verlos, se abre otro lector.
+- Un cursor externo queda ligado al lector/snapshot con el que se creó. Si se persiste una posición para reanudar después, debe guardarse también la generación y el siguiente índice de fila que queda por procesar.
 - `close()` libera handles, locks y cachés. Debe ser idempotente.
 - El cierre sin `commit()` descarta la visibilidad de los datos pendientes; el comportamiento exacto de los bytes residuales se resuelve mediante recuperación.
 - La API distingue “flush” de buffers y “commit” visible/durable; no se debe usar ambos términos como sinónimos.
@@ -210,14 +235,15 @@ La v1 no se considera completa hasta cubrir:
 - Payloads vacíos, pequeños, de exactamente 16 MiB y mayores al máximo.
 - Payloads binarios con bytes nulos y contenido que no sea UTF-8.
 - `append`, lotes síncronos y asíncronos, varios commits y append después de reabrir.
-- Búsqueda exacta al principio, centro, final y para claves ausentes.
+- Búsqueda exacta al principio, centro, final y para claves ausentes; `findExactIndex` debe devolver el índice correcto y verificar igualdad, no solo el límite inferior.
+- Cursor exacto y `next()`/`prev()` dentro de un lote y cruzando límites de lote y segmento.
 - Rangos inclusivos/exclusivos, lotes cruzando límites de segmento y el último lote parcial.
-- Límite de memoria de lectura/escritura bajo cargas largas; medir RSS además de throughput.
+- Límite de memoria de lectura/escritura bajo cargas largas, incluidos datasets mucho mayores que la RAM; medir RSS además de throughput.
 - Fallos simulados entre fases del commit y recuperación repetida.
 - Dos escritores concurrentes: el segundo debe fallar limpiamente o esperar según la política implementada.
 - Corrupción/truncamiento de segmentos, journal, manifiesto e índices.
 
-Los benchmarks deben separar append, commit, lectura secuencial, rangos, búsqueda exacta aleatoria y apertura/recovery. Deben probar distintos tamaños de payload y reportar throughput, latencias p50/p95 y memoria. O(1) se verifica mediante el diseño y el número de accesos/probes del índice, no comparando tiempos de reloj aislados.
+Los benchmarks deben separar append, commit por lote, lectura secuencial, rangos, búsquedas exactas aleatorias, navegación del cursor y apertura/recovery. Deben probar distintos tamaños y distribuciones de payload, reportar throughput, latencias p50/p95 y memoria, y medir el número de páginas/encabezados leídos por seek. Se comparará con un hash opcional solo si el coste de búsqueda dispersa es un cuello de botella.
 
 ## 10. Relación con `bin/shared/dataset-db`
 
@@ -227,8 +253,9 @@ Los benchmarks deben separar append, commit, lectura secuencial, rangos, búsque
 
 ## 11. Decisiones pendientes antes de fijar el formato binario
 
-1. ¿`16 MB` significa 16 MiB o 16 MB decimales? Esta propuesta usa 16 MiB.
-2. ¿Se requiere comprimir payloads? La propuesta deja v1 sin compresión para preservar escritura y acceso aleatorio sencillos.
+1. ¿Se necesita el hash persistente para cumplir latencias de seek exacto, o basta el índice disperso con `indexStride` e `indexIntervalBytes` medidos?
+2. ¿Qué valores iniciales de lote, segmento, caché y límites entre checkpoints se elegirán tras medir cargas reales?
 3. ¿Qué garantías de durabilidad se esperan por defecto: cada `commit()` con `fsync`, o un modo de menor latencia configurable?
-4. ¿Qué tamaños iniciales de lote, segmento, caché e `indexStride` se elegirán tras medir cargas reales?
-5. ¿Se necesita importar registros desordenados? La propuesta los rechaza en v1 para conservar la semántica y eficiencia de rangos.
+4. ¿Se requiere comprimir payloads? La propuesta deja v1 sin compresión para preservar escritura y acceso aleatorio sencillos.
+5. ¿Qué algoritmo y endianess tendrá el checksum? El formato mostrado aún no los fija.
+6. ¿Se necesita importar registros desordenados? La propuesta los rechaza en v1 para conservar la semántica y eficiencia de rangos.
