@@ -1,41 +1,46 @@
 /**
- * A complete source example accepted by compileContract(). The compiler supplies
- * ChartGenerator and ohlcvData to run(); only the returned JSON contract crosses
- * the compiler boundary.
+ * A complete incremental source example accepted by compileContract().
+ * The compiler creates an isolated factory instance, sends it one final OHLCV
+ * bar at a time, and calls visual once with the completed output series.
  */
 export const exampleContractSource = String.raw`
-export function run({ ohlcvData, ChartGenerator }) {
+export function createIndicator({ ChartGenerator }) {
   const period = 20;
-  const closes = ohlcvData.map((bar) => bar.close);
-  const sma20 = closes.map((_, index) => {
-    if (index + 1 < period) return null;
+  const outputSchema = {
+    sma20: { kind: "series", valueType: "number", nullable: true },
+  } as const;
+  let sum = 0;
+  const window: number[] = [];
 
-    let sum = 0;
-    for (let cursor = index - period + 1; cursor <= index; cursor += 1) {
-      sum += closes[cursor]!;
+  function run({ bar }) {
+    window.push(bar.close);
+    sum += bar.close;
+    if (window.length > period) {
+      sum -= window.shift()!;
     }
-    return sum / period;
-  });
+    return { sma20: window.length === period ? sum / period : null };
+  }
 
-  const chart = new ChartGenerator();
-  chart
-    .createChart({
+  function visual<
+    TTime extends number,
+    TSeries extends Readonly<Record<string, readonly (number | null)[]>>
+  >(timeline: readonly TTime[], series: TSeries) {
+    const generator = new ChartGenerator();
+    generator
+      .createChart({
       id: "price-with-sma",
       title: "Price with SMA 20",
-      timeline: ohlcvData.map((bar) => bar.time),
+      timeline,
     })
-    .line(sma20, {
+    .line(series.sma20, {
       id: "sma-20",
       label: "SMA 20",
       color: "orange",
     });
 
-  return {
-    schemaVersion: 1,
-    outputs: {
-      sma20: { kind: "series", values: sma20 },
-    },
-    visual: chart.build(),
-  };
+    return generator.build();
+  }
+
+  return { outputSchema, run, visual };
 }
 `;

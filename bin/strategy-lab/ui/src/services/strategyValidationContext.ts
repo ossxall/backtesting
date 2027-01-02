@@ -60,7 +60,7 @@ export function buildStrategyValidationContext(
         .filter((indicator) => indicator.timeframe === timeframe)
         .map((selected) => {
           const published = catalogById.get(selected.indicatorId)
-          const versionFromTag = /^v([12])$/.exec(selected.tag)?.[1]
+          const versionFromTag = /^v([123])$/.exec(selected.tag)?.[1]
           const version = published?.contractSchemaVersion ??
             (versionFromTag ? Number(versionFromTag) : undefined)
 
@@ -71,7 +71,9 @@ export function buildStrategyValidationContext(
             description: published?.description ?? selected.subtitle,
             ...(version ? { contractSchemaVersion: version } : {}),
             metadataAvailable: published !== undefined,
-            outputFields: published?.contractSchemaVersion === 2 && published.outputSchema
+            outputFields: published &&
+                [2, 3].includes(published.contractSchemaVersion) &&
+                published.outputSchema
               ? Object.entries(published.outputSchema).map(([name, descriptor]) => ({
                   name,
                   valueType: descriptor.valueType,

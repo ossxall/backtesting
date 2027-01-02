@@ -2,12 +2,17 @@ import * as ts from "typescript";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ChartGenerator, type ChartDocument } from "open-charts";
+import type { OHLCV } from "open-charts";
 import { createOHLCV } from "../utils.js";
 import type {
   ContractContext,
   CompileResponse,
   IndicatorContractResult,
+  IndicatorBar,
+  IndicatorOutputSchema,
   IndicatorOutputSchemaMap,
+  IncrementalIndicatorInstance,
+  IndicatorVisualSeries,
 } from "./types.js";
 
 const OHLCV_BAR_COUNT = 1_000;
@@ -30,6 +35,9 @@ const SERIES_TYPES = new Set([
 ]);
 
 type ContractModule = {
+  createIndicator?: (
+    context: { readonly ChartGenerator: typeof ChartGenerator },
+  ) => IncrementalIndicatorInstance | Promise<IncrementalIndicatorInstance>;
   run?: (
     context: ContractContext,
   ) => IndicatorContractResult | Promise<IndicatorContractResult>;
@@ -37,6 +45,8 @@ type ContractModule = {
 
 export interface CompileOptions {
   log?: (message: string) => void;
+  /** Override the deterministic sample size; primarily useful for empty-input validation. */
+  barCount?: number;
 }
 
 export async function compileContract(
@@ -77,25 +87,46 @@ export async function compileContract(
       )
     ) {
       return failure(
-        "Only `import { z } from \"zod\"` is allowed. ChartGenerator and ohlcvData are supplied to run(context).",
+        "Only `import { z } from \"zod\"` is allowed; contract dependencies are supplied by the host protocol.",
         options,
       );
     }
 
     if (containsDynamicImport(sourceFile)) {
       return failure(
-        "Dynamic imports are not allowed in a contract. Use the values provided to run(context).",
+        "Dynamic imports are not allowed in a contract. Use the dependencies provided by the host protocol.",
         options,
       );
     }
 
-    const runFunction = findRunFunction(sourceFile);
-    if (!runFunction) {
-      return failure("Contract must export a run(context) function.", options);
+    const hasRunExport = hasExportedName(sourceFile, "run");
+    const hasFactoryExport = hasExportedName(sourceFile, "createIndicator");
+    if (hasRunExport && hasFactoryExport) {
+      return failure(
+        "A contract must not export both run and createIndicator entry points.",
+        options,
+      );
     }
 
-    log(options, "Checking that any v2 output schema is a static JSON value.");
-    const staticOutputSchema = extractStaticOutputSchema(sourceFile, runFunction);
+    const runFunction = findExportedFunction(sourceFile, "run");
+    const factoryFunction = findExportedFunction(sourceFile, "createIndicator");
+    const protocol = hasFactoryExport ? "incremental" : "legacy";
+    const entryFunction = protocol === "incremental" ? factoryFunction : runFunction;
+    if (!entryFunction) {
+      return failure(
+        protocol === "incremental"
+          ? "Contract must export a createIndicator(context) function."
+          : "Contract must export a run(context) function.",
+        options,
+      );
+    }
+
+    log(options, "Checking that any output schema is a static JSON value.");
+    const staticOutputSchema = extractStaticOutputSchema(
+      sourceFile,
+      entryFunction,
+      protocol === "incremental",
+    );
 
     log(options, "Transpiling TypeScript to JavaScript.");
     const runtimeSource = rewriteZodImports(source, imports);
@@ -116,8 +147,8 @@ export async function compileContract(
       log(options, `Transpilation failed with ${syntaxErrors.length} error(s).`);
       return { ok: false, errors: syntaxErrors };
     }
-    log(options, "Type-checking the complete run(context) contract.");
-    const typeErrors = typeCheckContract(source, sourceFile);
+    log(options, `Type-checking the complete ${protocol} contract.`);
+    const typeErrors = typeCheckContract(source, sourceFile, protocol);
     if (typeErrors.length > 0) {
       log(options, `Type-checking failed with ${typeErrors.length} error(s).`);
       return { ok: false, errors: typeErrors };
@@ -134,18 +165,47 @@ export async function compileContract(
     log(options, "Loading the contract module.");
     const contract = (await import(moduleUrl)) as ContractModule;
 
-    if (typeof contract.run !== "function") {
-      return failure("Contract must export a run(context) function.", options);
+    if (protocol === "incremental" && typeof contract.run === "function") {
+      return failure(
+        "A contract must not export both run and createIndicator entry points.",
+        options,
+      );
+    }
+    if (protocol === "legacy" && typeof contract.createIndicator === "function") {
+      return failure(
+        "A contract must not export both run and createIndicator entry points.",
+        options,
+      );
+    }
+    if (
+      (protocol === "incremental" && typeof contract.createIndicator !== "function") ||
+      (protocol === "legacy" && typeof contract.run !== "function")
+    ) {
+      return failure(
+        protocol === "incremental"
+          ? "Contract must export a createIndicator(context) function."
+          : "Contract must export a run(context) function.",
+        options,
+      );
     }
 
-    log(options, `Preparing ${OHLCV_BAR_COUNT} OHLCV bars and the chart API.`);
+    const barCount = options.barCount ?? OHLCV_BAR_COUNT;
+    log(options, `Preparing ${barCount} OHLCV bars and the chart API.`);
     const ohlcvData = Object.freeze(
-      createOHLCV(OHLCV_BAR_COUNT).map((bar) => Object.freeze(bar)),
+      createOHLCV(barCount).map((bar) => Object.freeze(bar)),
     );
-    log(options, "Executing run(context).");
-    const result = await contract.run(
-      Object.freeze({ ChartGenerator, ohlcvData }),
-    );
+    let result: unknown;
+    if (protocol === "incremental") {
+      log(options, "Executing createIndicator(context) and processing bars incrementally.");
+      result = await compileIncrementalContract(
+        contract.createIndicator!,
+        ohlcvData,
+        staticOutputSchema,
+      );
+    } else {
+      log(options, "Executing run(context).");
+      result = await contract.run!(Object.freeze({ ChartGenerator, ohlcvData }));
+    }
     log(options, "Contract execution completed. Validating the composite result.");
 
     const validatedResult = validateIndicatorContractResult(
@@ -178,12 +238,12 @@ function validateIndicatorContractResult(
   barCount: number,
   staticOutputSchema: unknown | undefined,
 ): IndicatorContractResult {
-  if (!isRecord(value) || ![1, 2].includes(value.schemaVersion as number)) {
+  if (!isRecord(value) || ![1, 2, 3].includes(value.schemaVersion as number)) {
     throw new TypeError(
-      "Contract must return an IndicatorContractResult with schemaVersion 1 or 2, outputs, and visual.",
+      "Contract must return an IndicatorContractResult with schemaVersion 1, 2, or 3, outputs, and visual.",
     );
   }
-  const schemaVersion = value.schemaVersion;
+  const schemaVersion = value.schemaVersion as 1 | 2 | 3;
   const expectedKeys = schemaVersion === 1
     ? ["schemaVersion", "outputs", "visual"]
     : ["schemaVersion", "outputSchema", "outputs", "visual"];
@@ -192,9 +252,11 @@ function validateIndicatorContractResult(
       `Contract result schemaVersion ${schemaVersion} must contain exactly ${expectedKeys.join(", ")}.`,
     );
   }
-  if (schemaVersion === 2) {
+  if (schemaVersion === 2 || schemaVersion === 3) {
     if (staticOutputSchema === undefined) {
-      throw new TypeError("schemaVersion 2 requires a statically declared outputSchema.");
+      throw new TypeError(
+        `schemaVersion ${schemaVersion} requires a statically declared outputSchema.`,
+      );
     }
     validateOutputSchema(staticOutputSchema);
     if (!isDeepEqualJson(value.outputSchema, staticOutputSchema)) {
@@ -204,7 +266,7 @@ function validateIndicatorContractResult(
     }
   }
   validateOutputs(value.outputs, barCount);
-  if (schemaVersion === 2) {
+  if (schemaVersion === 2 || schemaVersion === 3) {
     validateSchemaMatchesOutputs(
       staticOutputSchema as Record<string, unknown>,
       value.outputs,
@@ -233,7 +295,7 @@ function validateIndicatorContractResult(
     throw new TypeError("Contract result is not a valid JSON object.");
   }
   validateOutputs(parsed.outputs, barCount);
-  if (schemaVersion === 2) {
+  if (schemaVersion === 2 || schemaVersion === 3) {
     validateOutputSchema(parsed.outputSchema);
     validateSchemaMatchesOutputs(
       parsed.outputSchema as Record<string, unknown>,
@@ -246,12 +308,9 @@ function validateIndicatorContractResult(
       return parsed as unknown as IndicatorContractResult;
     }
     return {
-      schemaVersion: 2,
+      schemaVersion,
       outputSchema: staticOutputSchema as IndicatorOutputSchemaMap,
-      outputs: parsed.outputs as Extract<
-        IndicatorContractResult,
-        { schemaVersion: 2 }
-      >["outputs"],
+      outputs: parsed.outputs as IndicatorContractResult["outputs"],
       visual: null,
     };
   }
@@ -265,14 +324,131 @@ function validateIndicatorContractResult(
       visual: document,
     }
     : {
-      schemaVersion: 2,
+      schemaVersion,
       outputSchema: staticOutputSchema as IndicatorOutputSchemaMap,
-      outputs: parsed.outputs as Extract<
-        IndicatorContractResult,
-        { schemaVersion: 2 }
-      >["outputs"],
+      outputs: parsed.outputs as IndicatorContractResult["outputs"],
       visual: document,
     };
+}
+
+async function compileIncrementalContract(
+  createIndicator: NonNullable<ContractModule["createIndicator"]>,
+  ohlcvData: readonly OHLCV[],
+  staticOutputSchema: unknown | undefined,
+): Promise<unknown> {
+  if (staticOutputSchema === undefined) {
+    throw new TypeError(
+      "createIndicator must return a statically declared outputSchema.",
+    );
+  }
+  validateOutputSchema(staticOutputSchema);
+
+  const instance = await createIndicator(Object.freeze({ ChartGenerator }));
+  if (
+    !isRecord(instance) ||
+    (Object.getPrototypeOf(instance) !== Object.prototype &&
+      Object.getPrototypeOf(instance) !== null) ||
+    !hasExactKeys(instance, ["outputSchema", "run", "visual"]) ||
+    typeof instance.run !== "function" ||
+    typeof instance.visual !== "function"
+  ) {
+    throw new TypeError(
+      "createIndicator must return exactly outputSchema, run, and visual.",
+    );
+  }
+  validateOutputSchema(instance.outputSchema);
+  if (!isDeepEqualJson(instance.outputSchema, staticOutputSchema)) {
+    throw new TypeError(
+      "The instance outputSchema differs from the static schema declared in the contract source.",
+    );
+  }
+
+  const outputSchema = freezeJsonCopy(
+    staticOutputSchema,
+  ) as IndicatorOutputSchemaMap;
+  const outputKeys = Object.keys(outputSchema);
+  const valuesByOutput = new Map(
+    outputKeys.map((name) => [name, [] as (number | null)[]]),
+  );
+  const descriptors = outputSchema as Record<string, IndicatorOutputSchema>;
+
+  for (const [index, sourceBar] of ohlcvData.entries()) {
+    const bar: IndicatorBar = Object.freeze({
+      open: sourceBar.open,
+      high: sourceBar.high,
+      low: sourceBar.low,
+      close: sourceBar.close,
+      volume: sourceBar.volume,
+      time: sourceBar.time,
+    });
+    const emitted: unknown = await instance.run(Object.freeze({ bar }));
+    if (
+      !isRecord(emitted) ||
+      (Object.getPrototypeOf(emitted) !== Object.prototype &&
+        Object.getPrototypeOf(emitted) !== null)
+    ) {
+      throw new TypeError(`run({ bar }) must return a plain object at index ${index}.`);
+    }
+    const emittedKeys = Object.keys(emitted).sort();
+    const expectedKeys = [...outputKeys].sort();
+    if (
+      emittedKeys.length !== expectedKeys.length ||
+      emittedKeys.some((name, keyIndex) => name !== expectedKeys[keyIndex])
+    ) {
+      throw new TypeError(
+        `run({ bar }) must return exactly the keys declared in outputSchema at index ${index}.`,
+      );
+    }
+
+    for (const name of outputKeys) {
+      const value = emitted[name];
+      const descriptor = descriptors[name]!;
+      if (
+        (value === null && !descriptor.nullable) ||
+        (value !== null && !isFiniteNumber(value))
+      ) {
+        throw new TypeError(
+          `Output '${name}' emitted an invalid value at index ${index}; expected a finite number${descriptor.nullable ? " or null" : ""}.`,
+        );
+      }
+      valuesByOutput.get(name)!.push(value as number | null);
+    }
+  }
+
+  const timeline = Object.freeze(ohlcvData.map((bar) => bar.time));
+  const series = Object.freeze(
+    Object.fromEntries(
+      outputKeys.map((name) => [
+        name,
+        Object.freeze(valuesByOutput.get(name)!),
+      ]),
+    ),
+  ) as IndicatorVisualSeries;
+  const visual = await instance.visual(timeline, series);
+  const outputs = Object.fromEntries(
+    outputKeys.map((name) => [
+      name,
+      Object.freeze({ kind: "series", values: series[name]! }),
+    ]),
+  );
+
+  return {
+    schemaVersion: 3,
+    outputSchema,
+    outputs,
+    visual,
+  };
+}
+
+function freezeJsonCopy(value: unknown): unknown {
+  const copy: unknown = JSON.parse(JSON.stringify(value));
+  const freeze = (item: unknown): void => {
+    if (!item || typeof item !== "object" || Object.isFrozen(item)) return;
+    for (const nested of Object.values(item)) freeze(nested);
+    Object.freeze(item);
+  };
+  freeze(copy);
+  return copy;
 }
 
 function validateOutputSchema(schema: unknown): asserts schema is Record<string, unknown> {
@@ -337,15 +513,16 @@ function validateSchemaMatchesOutputs(
 
 function extractStaticOutputSchema(
   sourceFile: ts.SourceFile,
-  runFunction: ts.FunctionDeclaration,
+  entryFunction: ts.FunctionDeclaration,
+  localConstantsOnly = false,
 ): unknown | undefined {
   const returns: ts.ReturnStatement[] = [];
   const visit = (node: ts.Node): void => {
-    if (node !== runFunction && ts.isFunctionLike(node)) return;
+    if (node !== entryFunction && ts.isFunctionLike(node)) return;
     if (ts.isReturnStatement(node)) returns.push(node);
     ts.forEachChild(node, visit);
   };
-  visit(runFunction);
+  visit(entryFunction);
 
   const schemaProperties = returns.flatMap((statement) => {
     if (!statement.expression || !ts.isObjectLiteralExpression(statement.expression)) {
@@ -362,7 +539,7 @@ function extractStaticOutputSchema(
   if (schemaProperties.length === 0) return undefined;
   if (schemaProperties.length !== 1 || !schemaProperties[0]) {
     throw new TypeError(
-      "schemaVersion 2 must return exactly one statically declared outputSchema property.",
+      "The contract entry point must return exactly one statically declared outputSchema property.",
     );
   }
   const schemaProperty = schemaProperties[0];
@@ -371,17 +548,19 @@ function extractStaticOutputSchema(
     : schemaProperty.objectAssignmentInitializer ?? schemaProperty.name;
   const referencedConstants = new Set<string>();
   const value = evaluateStaticJson(
-    schemaExpression,
-    sourceFile,
-    runFunction,
-    new Set(),
-    referencedConstants,
+      schemaExpression,
+      sourceFile,
+      entryFunction,
+      new Set(),
+      referencedConstants,
+      localConstantsOnly,
   );
   validateStaticConstantUses(
     sourceFile,
-    runFunction,
+    entryFunction,
     schemaExpression,
     referencedConstants,
+    localConstantsOnly,
   );
   validateOutputSchema(value);
   return value;
@@ -393,6 +572,7 @@ function evaluateStaticJson(
   runFunction: ts.FunctionDeclaration,
   resolving: Set<string>,
   referencedConstants: Set<string>,
+  localConstantsOnly: boolean,
 ): unknown {
   if (
     ts.isParenthesizedExpression(node) ||
@@ -407,6 +587,7 @@ function evaluateStaticJson(
       runFunction,
       resolving,
       referencedConstants,
+      localConstantsOnly,
     );
   }
   if (ts.isStringLiteralLike(node)) return node.text;
@@ -431,7 +612,12 @@ function evaluateStaticJson(
     if (resolving.has(node.text)) {
       throw new TypeError("Static outputSchema constants must not contain circular references.");
     }
-    const declaration = findStaticConstant(node.text, sourceFile, runFunction);
+    const declaration = findStaticConstant(
+      node.text,
+      sourceFile,
+      runFunction,
+      localConstantsOnly,
+    );
     if (!declaration?.initializer) {
       throw new TypeError(
         `outputSchema references '${node.text}', which is not a static const JSON value.`,
@@ -444,6 +630,7 @@ function evaluateStaticJson(
       runFunction,
       resolving,
       referencedConstants,
+      localConstantsOnly,
     );
     resolving.delete(node.text);
     return value;
@@ -459,6 +646,7 @@ function evaluateStaticJson(
         runFunction,
         resolving,
         referencedConstants,
+        localConstantsOnly,
       );
     });
   }
@@ -486,6 +674,7 @@ function evaluateStaticJson(
           runFunction,
           resolving,
           referencedConstants,
+          localConstantsOnly,
         ),
       ]);
     }
@@ -501,11 +690,17 @@ function validateStaticConstantUses(
   runFunction: ts.FunctionDeclaration,
   outputSchemaExpression: ts.Expression,
   names: ReadonlySet<string>,
+  localConstantsOnly: boolean,
 ): void {
   if (names.size === 0) return;
   const allowedExpressions = [outputSchemaExpression];
   for (const name of names) {
-    const declaration = findStaticConstant(name, sourceFile, runFunction);
+    const declaration = findStaticConstant(
+      name,
+      sourceFile,
+      runFunction,
+      localConstantsOnly,
+    );
     if (!declaration?.initializer) {
       throw new TypeError(`Static outputSchema constant '${name}' is not initialized.`);
     }
@@ -538,6 +733,7 @@ function findStaticConstant(
   name: string,
   sourceFile: ts.SourceFile,
   runFunction: ts.FunctionDeclaration,
+  localOnly = false,
 ): ts.VariableDeclaration | undefined {
   const declarations = (
     statements: readonly ts.Statement[],
@@ -550,21 +746,54 @@ function findStaticConstant(
     );
   });
   const local = declarations(runFunction.body?.statements ?? []);
+  if (localOnly) return local.length === 1 ? local[0] : undefined;
   const matches = local.length > 0 ? local : declarations(sourceFile.statements);
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-function findRunFunction(
+function findExportedFunction(
   sourceFile: ts.SourceFile,
+  name: string,
 ): ts.FunctionDeclaration | undefined {
   return sourceFile.statements.find(
     (statement): statement is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(statement) &&
-      statement.name?.text === "run" &&
+      statement.name?.text === name &&
       statement.modifiers?.some(
         (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
       ) === true,
   );
+}
+
+function hasExportedName(sourceFile: ts.SourceFile, name: string): boolean {
+  return sourceFile.statements.some((statement) => {
+    if (
+      ts.isFunctionDeclaration(statement) ||
+      ts.isClassDeclaration(statement) ||
+      ts.isInterfaceDeclaration(statement) ||
+      ts.isTypeAliasDeclaration(statement) ||
+      ts.isEnumDeclaration(statement)
+    ) {
+      return statement.name?.text === name &&
+        statement.modifiers?.some(
+          (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+        ) === true;
+    }
+    if (ts.isVariableStatement(statement)) {
+      return statement.modifiers?.some(
+        (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+      ) === true && statement.declarationList.declarations.some(
+        (declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === name,
+      );
+    }
+    if (ts.isExportDeclaration(statement) && statement.exportClause &&
+      ts.isNamedExports(statement.exportClause)) {
+      return statement.exportClause.elements.some(
+        (element) => element.name.text === name,
+      );
+    }
+    return false;
+  });
 }
 
 function staticPropertyName(name: ts.PropertyName): string | undefined {
@@ -775,28 +1004,62 @@ function validateChartTimelines(document: ChartDocument): void {
   }
 }
 
-function typeCheckContract(source: string, sourceFile: ts.SourceFile): string[] {
-  const runFunction = findRunFunction(sourceFile);
-  if (!runFunction || runFunction.parameters.length !== 1) {
+function typeCheckContract(
+  source: string,
+  sourceFile: ts.SourceFile,
+  protocol: "legacy" | "incremental",
+): string[] {
+  const entryName = protocol === "incremental" ? "createIndicator" : "run";
+  const entryFunction = findExportedFunction(sourceFile, entryName);
+  if (!entryFunction || entryFunction.parameters.length !== 1) {
     return [
-      "Contract must export a run(context) function with exactly one context parameter.",
+      protocol === "incremental"
+        ? "Contract must export a createIndicator(context) function with exactly one context parameter."
+        : "Contract must export a run(context) function with exactly one context parameter.",
     ];
   }
 
-  const parameter = runFunction.parameters[0];
+  const parameter = entryFunction.parameters[0];
   if (!parameter?.name) {
-    return ["Contract run(context) must declare its context parameter."];
+    return [`Contract ${entryName}(context) must declare its context parameter.`];
   }
 
   const edits: Array<{ position: number; text: string }> = [];
   if (!parameter.type) {
     edits.push({
       position: parameter.name.end,
-      text: ": __ContractContext",
+      text: protocol === "incremental"
+        ? ": __IndicatorFactoryContext"
+        : ": __ContractContext",
     });
   }
+  if (protocol === "incremental" && !entryFunction.type) {
+    const isAsync = entryFunction.modifiers?.some(
+      (modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword,
+    ) === true;
+    const bodyStart = entryFunction.body?.getStart(sourceFile);
+    if (bodyStart === undefined) {
+      return ["Contract createIndicator(context) must have a function body."];
+    }
+    edits.push({
+      position: bodyStart,
+      text: isAsync
+        ? " : Promise<__IncrementalIndicatorInstance> "
+        : " : __IncrementalIndicatorInstance | Promise<__IncrementalIndicatorInstance> ",
+    });
+  }
+  if (protocol === "incremental") addIncrementalRunParameterTypes(entryFunction, edits);
   const typedSource = applyEdits(source, edits);
-  const checkSource = `${typedSource}
+  const checkSource = protocol === "incremental"
+    ? `${typedSource}
+
+type __IndicatorFactoryContext = import("./types.js").IndicatorFactoryContext;
+type __IncrementalRunContext = import("./types.js").IncrementalRunContext;
+type __IncrementalIndicatorInstance = import("./types.js").IncrementalIndicatorInstance;
+type __CheckedCreateIndicator = import("./types.js").CreateIndicator;
+const __checkedCreateIndicator: __CheckedCreateIndicator = createIndicator;
+`
+    : `${typedSource}
 
 type __ContractContext = import("./types.js").ContractContext;
 type __IndicatorContractResult = import("./types.js").IndicatorContractResult;
@@ -856,6 +1119,49 @@ const __checkedRun: (
 
   const program = ts.createProgram([checkFileName], compilerOptions, host);
   return ts.getPreEmitDiagnostics(program).map(formatDiagnostic);
+}
+
+function addIncrementalRunParameterTypes(
+  factoryFunction: ts.FunctionDeclaration,
+  edits: Array<{ position: number; text: string }>,
+): void {
+  const annotate = (fn: ts.FunctionLikeDeclaration): void => {
+    const parameter = fn.parameters[0];
+    if (parameter?.name && !parameter.type) {
+      edits.push({
+        position: parameter.name.end,
+        text: ": __IncrementalRunContext",
+      });
+    }
+  };
+  const visit = (node: ts.Node): void => {
+    if (node !== factoryFunction && isIncrementalRunFunction(node)) {
+      annotate(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  if (factoryFunction.body) visit(factoryFunction.body);
+}
+
+function isIncrementalRunFunction(node: ts.Node): node is ts.FunctionLikeDeclaration {
+  if (
+    ts.isFunctionDeclaration(node) ||
+    ts.isMethodDeclaration(node)
+  ) {
+    return node.name !== undefined && staticPropertyName(node.name) === "run";
+  }
+  if (!ts.isArrowFunction(node) && !ts.isFunctionExpression(node)) return false;
+  if (
+    ts.isPropertyAssignment(node.parent) &&
+    node.parent.initializer === node &&
+    staticPropertyName(node.parent.name) === "run"
+  ) {
+    return true;
+  }
+  return ts.isVariableDeclaration(node.parent) &&
+    node.parent.initializer === node &&
+    ts.isIdentifier(node.parent.name) &&
+    node.parent.name.text === "run";
 }
 
 function applyEdits(

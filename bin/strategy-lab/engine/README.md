@@ -74,12 +74,22 @@ example, to run RSI on 30-minute and 1-hour candles and select one strategy rule
 
 The CLI uses the dataset path configured in `index.ts`.
 
-Indicators are loaded directly from `Indicators/<id>.ts` (or `.js`) and reused
-for every configured timeframe. Each indicator exports `definition` metadata
-(stable id/version, fixed parameters, and output nullability) alongside the
-fixed contract `run({ ChartGenerator, ohlcvData })`; when metadata is kept
-outside an immutable implementation, it may be provided by
-`Indicators/<id>.metadata.ts` instead.
+Indicators are loaded directly from `Indicators/<id>.ts` (or `.js`). Each
+configured indicator/timeframe gets an isolated execution. New published
+contracts use v3: their module exports `createIndicator({ ChartGenerator })`,
+which returns a static `outputSchema`, `run`, and `visual`. The engine calls
+`run({ bar })` once per final OHLCV bar in chronological order and awaits each
+call before sending the next bar. The bar contains only `open`, `high`, `low`,
+`close`, `volume`, and `time`; there are no revisions or provisional-bar
+events. Once processing finishes, `visual(timeline, series)` is called once
+with complete aligned series. Empty timeframes still receive an isolated
+factory, produce empty outputs from its schema, and call `visual` once.
+
+Existing v1/v2 contracts keep using the legacy
+`run({ ChartGenerator, ohlcvData })` protocol. Contract schema versions are
+preserved through publication, execution, and replay; v1/v2 are not
+reinterpreted as incremental. When metadata is kept outside an immutable
+implementation, it may be provided by `Indicators/<id>.metadata.ts`.
 
 Strategy modules export only `onTimeframeClose`, a non-empty map whose keys are
 supported timeframe names. The isolated API source is the declaration itself;

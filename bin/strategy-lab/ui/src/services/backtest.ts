@@ -153,7 +153,7 @@ function isIndicatorSummary(value: unknown): value is BacktestSummary['indicator
     typeof value.id !== 'string' ||
     typeof value.timeframe !== 'string' ||
     typeof value.version !== 'string' ||
-    ![1, 2].includes(value.schemaVersion as number)
+    ![1, 2, 3].includes(value.schemaVersion as number)
   ) {
     return false
   }

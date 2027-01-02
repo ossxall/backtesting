@@ -321,11 +321,12 @@ async function parsePublishedContract(
     new TextEncoder().encode(value.contractTs).byteLength > MAX_INDICATOR_CONTRACT_BYTES ||
     typeof value.sha256 !== "string" ||
     !/^[a-f0-9]{64}$/i.test(value.sha256) ||
-    ![1, 2].includes(value.contractSchemaVersion as number) ||
+    ![1, 2, 3].includes(value.contractSchemaVersion as number) ||
     (value.contractSchemaVersion === 1 &&
       value.outputSchema !== null &&
       value.outputSchema !== undefined) ||
-    (value.contractSchemaVersion === 2 && !isOutputSchema(value.outputSchema))
+    ([2, 3].includes(value.contractSchemaVersion as number) &&
+      !isOutputSchema(value.outputSchema))
   ) {
     throw new BacktestRequestError(
       `Published indicator returned an invalid or unsupported contract for ${label}.`,
@@ -344,7 +345,7 @@ async function parsePublishedContract(
     contractTs: value.contractTs,
     sha256: value.sha256.toLowerCase(),
     contractSchemaVersion: value.contractSchemaVersion as number,
-    ...(value.contractSchemaVersion === 2
+    ...([2, 3].includes(value.contractSchemaVersion as number)
       ? { outputSchema: value.outputSchema as IndicatorOutputSchema }
       : {}),
   };

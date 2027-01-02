@@ -125,7 +125,7 @@ fn is_indicator_contract_result(value: &Value) -> bool {
     };
     let output_schema = match schema_version {
         1 if result.len() == 3 && !result.contains_key("outputSchema") => None,
-        2 if result.len() == 4 => {
+        2 | 3 if result.len() == 4 => {
             let Some(schema) = result.get("outputSchema").and_then(Value::as_object) else {
                 return false;
             };
@@ -286,6 +286,18 @@ mod tests {
         })));
         assert!(is_indicator_contract_result(&serde_json::json!({
             "schemaVersion": 2,
+            "outputSchema": {
+                "rsi": {"kind": "series", "valueType": "number", "nullable": true},
+                "signal": {"kind": "series", "valueType": "number", "nullable": false}
+            },
+            "outputs": {
+                "rsi": {"kind": "series", "values": [null, 50.0]},
+                "signal": {"kind": "series", "values": [10.0, 20.0]}
+            },
+            "visual": null
+        })));
+        assert!(is_indicator_contract_result(&serde_json::json!({
+            "schemaVersion": 3,
             "outputSchema": {
                 "rsi": {"kind": "series", "valueType": "number", "nullable": true},
                 "signal": {"kind": "series", "valueType": "number", "nullable": false}

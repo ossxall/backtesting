@@ -6,6 +6,11 @@ Indicator Lab's saved editor scripts. It does not replace those scripts. The
 service listens on `127.0.0.1:3003` by default and asks the Indicator Lab
 compiler to validate each contract before saving it.
 
+The catalog supports contract schema versions 1, 2, and 3. Versions 2 and 3
+persist their validated `outputSchema`; v1 records keep a null schema. Version 3
+identifies the incremental factory protocol, while v1/v2 retain their historical
+legacy execution semantics.
+
 ## PostgreSQL setup
 
 Start the repository's PostgreSQL service:

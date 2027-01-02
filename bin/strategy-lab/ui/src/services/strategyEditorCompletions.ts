@@ -447,6 +447,9 @@ function indicatorInfo(indicator: StrategyEditorIndicator): string {
   if (indicator.contractSchemaVersion === 2) {
     return `${description}\nContract v2 output fields and nullability come from the published schema.`
   }
+  if (indicator.contractSchemaVersion === 3) {
+    return `${description}\nContract v3 output fields and nullability come from the published schema.`
+  }
   return description
 }
 

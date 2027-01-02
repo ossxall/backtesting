@@ -14,6 +14,7 @@ import {
   type IndicatorMetadata,
   type IndicatorModule,
   type IndicatorOutput,
+  type IncrementalIndicatorInstance,
   type Timeframe,
 } from "./types.ts";
 
@@ -23,7 +24,8 @@ const MAX_TOTAL_INDICATOR_OUTPUT_BYTES = 1_000_000_000;
 
 interface LoadedIndicator {
   metadata: IndicatorMetadata;
-  run: IndicatorModule["run"];
+  run?: IndicatorModule["run"];
+  createIndicator?: IndicatorModule["createIndicator"];
   contractHash?: string;
 }
 
@@ -49,9 +51,6 @@ async function loadSidecarMetadata(id: string): Promise<IndicatorMetadata | unde
 
 async function loadDefinition(path: string, id: string): Promise<LoadedIndicator> {
   const module = (await import(path)) as Partial<IndicatorModule>;
-  if (typeof module.run !== "function") {
-    throw new TypeError(`Indicator ${path} must export run().`);
-  }
   const declaredMetadata = module.definition ?? await loadSidecarMetadata(id);
   if (!declaredMetadata || typeof declaredMetadata !== "object") {
     throw new TypeError(
@@ -75,8 +74,30 @@ async function loadDefinition(path: string, id: string): Promise<LoadedIndicator
   ) {
     throw new TypeError(`Indicator ${path} has invalid stable metadata.`);
   }
+  const contractVersion = metadata.contractSchemaVersion ?? 1;
+  if (
+    (contractVersion === 1 &&
+      (typeof module.run !== "function" ||
+        typeof module.createIndicator === "function" ||
+        metadata.outputSchema !== undefined)) ||
+    (contractVersion === 2 &&
+      (typeof module.run !== "function" ||
+        typeof module.createIndicator === "function" ||
+        !isOutputSchema(metadata.outputSchema))) ||
+    (contractVersion === 3 &&
+      (typeof module.createIndicator !== "function" ||
+        typeof module.run === "function" ||
+        !isOutputSchema(metadata.outputSchema))) ||
+    ![1, 2, 3].includes(contractVersion)
+  ) {
+    throw new TypeError(`Indicator ${path} has an entry point or schema that does not match v${contractVersion}.`);
+  }
   canonicalJson(metadata.parameters);
-  return { metadata, run: module.run };
+  return {
+    metadata,
+    ...(module.run ? { run: module.run } : {}),
+    ...(module.createIndicator ? { createIndicator: module.createIndicator } : {}),
+  };
 }
 
 async function loadConfiguredIndicator(
@@ -128,6 +149,7 @@ async function requestedIndicators(
         indicator = {
           metadata: injected.definition,
           run: injected.run,
+          createIndicator: injected.createIndicator,
           contractHash: injected.contractHash,
         };
         if (indicator.metadata.id !== id || typeof indicator.metadata.version !== "string") {
@@ -222,6 +244,122 @@ function validateAlignedSeries(
   }
 }
 
+async function executeIncrementalIndicator(
+  indicator: LoadedIndicator,
+  ChartGenerator: unknown,
+  ohlcvData: ReturnType<typeof toOhlcvData>,
+): Promise<unknown> {
+  const createIndicator = indicator.createIndicator;
+  const expectedSchema = indicator.metadata.outputSchema;
+  if (!createIndicator || !isOutputSchema(expectedSchema)) {
+    throw new TypeError(
+      `Indicator ${indicator.metadata.id} is missing its v3 factory or published output schema.`,
+    );
+  }
+
+  const created: unknown = await createIndicator({ ChartGenerator });
+  if (
+    !isRecord(created) ||
+    (Object.getPrototypeOf(created) !== Object.prototype &&
+      Object.getPrototypeOf(created) !== null) ||
+    !hasExactKeys(created, ["outputSchema", "run", "visual"]) ||
+    typeof created.run !== "function" ||
+    typeof created.visual !== "function" ||
+    !isOutputSchema(created.outputSchema) ||
+    !outputSchemasEqual(created.outputSchema, expectedSchema)
+  ) {
+    throw new TypeError(
+      `Indicator ${indicator.metadata.id} factory returned an invalid instance or output schema.`,
+    );
+  }
+
+  const outputSchema = freezeJsonCopy(expectedSchema) as NonNullable<
+    IndicatorMetadata["outputSchema"]
+  >;
+  const outputNames = Object.keys(outputSchema);
+  const values = new Map(
+    outputNames.map((name) => [name, [] as (number | null)[]]),
+  );
+  const descriptors = outputSchema;
+  const instance = created as unknown as IncrementalIndicatorInstance;
+
+  for (const [index, sourceBar] of ohlcvData.entries()) {
+    const bar = Object.freeze({
+      open: sourceBar.open,
+      high: sourceBar.high,
+      low: sourceBar.low,
+      close: sourceBar.close,
+      volume: sourceBar.volume,
+      time: sourceBar.time,
+    });
+    const emission: unknown = await instance.run({ bar });
+    if (
+      !isRecord(emission) ||
+      (Object.getPrototypeOf(emission) !== Object.prototype &&
+        Object.getPrototypeOf(emission) !== null)
+    ) {
+      throw new TypeError(
+        `Indicator ${indicator.metadata.id} run({ bar }) must return a plain object at index ${index}.`,
+      );
+    }
+    const expectedNames = [...outputNames].sort();
+    const emittedNames = Object.keys(emission).sort();
+    if (
+      emittedNames.length !== expectedNames.length ||
+      emittedNames.some((name, keyIndex) => name !== expectedNames[keyIndex])
+    ) {
+      throw new TypeError(
+        `Indicator ${indicator.metadata.id} must emit exactly its declared output keys at index ${index}.`,
+      );
+    }
+
+    for (const name of outputNames) {
+      const value = emission[name];
+      const descriptor = descriptors[name]!;
+      if (
+        (value === null && !descriptor.nullable) ||
+        (value !== null && (typeof value !== "number" || !Number.isFinite(value)))
+      ) {
+        throw new TypeError(
+          `Indicator ${indicator.metadata.id} emitted an invalid '${name}' value at index ${index}.`,
+        );
+      }
+      values.get(name)!.push(value as number | null);
+    }
+  }
+
+  const timeline = Object.freeze(ohlcvData.map(({ time }) => time));
+  const series = Object.freeze(
+    Object.fromEntries(
+      outputNames.map((name) => [name, Object.freeze(values.get(name)!)]),
+    ),
+  ) as Readonly<Record<string, readonly (number | null)[]>>;
+  const visual = await instance.visual(timeline, series);
+  const outputs = Object.fromEntries(
+    outputNames.map((name) => [
+      name,
+      { kind: "series", values: series[name]! },
+    ]),
+  );
+  return {
+    schemaVersion: 3,
+    outputSchema,
+    outputs,
+    visual,
+  };
+}
+
+function freezeJsonCopy(value: unknown): unknown {
+  const copy: unknown = JSON.parse(JSON.stringify(value));
+  const freeze = (item: unknown): void => {
+    if (!item || typeof item !== "object" || Object.isFrozen(item)) return;
+    for (const nested of Object.values(item)) freeze(nested);
+    Object.freeze(item);
+  };
+  freeze(copy);
+  return copy;
+}
+
 function canonicalizeOutput(
   result: unknown,
   indicator: LoadedIndicator,
@@ -232,7 +370,7 @@ function canonicalizeOutput(
   const output = result as Record<string, unknown>;
   const expectedSchemaVersion = indicator.metadata.contractSchemaVersion ?? 1;
   if (
-    expectedSchemaVersion === 2 &&
+    (expectedSchemaVersion === 2 || expectedSchemaVersion === 3) &&
     Object.getPrototypeOf(output) !== Object.prototype &&
     Object.getPrototypeOf(output) !== null
   ) {
@@ -246,7 +384,7 @@ function canonicalizeOutput(
   ) {
     throw new TypeError(`Indicator ${indicator.metadata.id} returned an invalid result schema.`);
   }
-  if (expectedSchemaVersion === 2) {
+  if (expectedSchemaVersion === 2 || expectedSchemaVersion === 3) {
     if (
       !hasExactKeys(output, ["schemaVersion", "outputSchema", "outputs", "visual"]) ||
       !isOutputSchema(indicator.metadata.outputSchema) ||
@@ -264,7 +402,7 @@ function canonicalizeOutput(
   if (Object.getPrototypeOf(outputs) !== Object.prototype && Object.getPrototypeOf(outputs) !== null) {
     throw new TypeError(`Indicator ${indicator.metadata.id} outputs must be a plain JSON object.`);
   }
-  if (expectedSchemaVersion === 2) {
+  if (expectedSchemaVersion === 2 || expectedSchemaVersion === 3) {
     validateSchemaOutputs(
       indicator.metadata.outputSchema!,
       outputs,
@@ -281,7 +419,11 @@ function canonicalizeOutput(
   if (Buffer.byteLength(JSON.stringify(outputs)) > MAX_INDICATOR_OUTPUT_BYTES) {
     throw new RangeError(`Indicator ${indicator.metadata.id} output exceeds the size limit.`);
   }
-  validateJson(output.visual, "visual", indicator.metadata.visualAllowsNull === true);
+  validateJson(
+    output.visual,
+    "visual",
+    expectedSchemaVersion === 3 || indicator.metadata.visualAllowsNull === true,
+  );
   // A JSON roundtrip ensures that what is persisted is exactly the validated value.
   const serialized = JSON.stringify(output.visual);
   if (serialized === undefined) throw new TypeError(`Indicator ${indicator.metadata.id} visual is not JSON serializable.`);
@@ -293,7 +435,7 @@ function canonicalizeOutput(
     timeframe,
     parameters: {},
     schemaVersion: expectedSchemaVersion,
-    ...(expectedSchemaVersion === 2
+    ...(expectedSchemaVersion === 2 || expectedSchemaVersion === 3
       ? { outputSchema: indicator.metadata.outputSchema }
       : {}),
     outputs: JSON.parse(JSON.stringify(outputs)) as Record<string, unknown>,
@@ -305,6 +447,10 @@ function hasExactKeys(value: Record<string, unknown>, expected: readonly string[
   const actual = Object.keys(value);
   return actual.length === expected.length &&
     expected.every((key) => Object.hasOwn(value, key));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function valueAtIndex(value: unknown, index: number, length: number): unknown {
@@ -337,10 +483,11 @@ export async function runIndicators(
   let totalOutputBytes = 0;
   for (const { timeframe, indicator } of selected) {
     const timeframeCandles = candles[timeframe] ?? [];
-    const raw = await indicator.run({
-      ChartGenerator,
-      ohlcvData: toOhlcvData(timeframeCandles),
-    });
+    const ohlcvData = toOhlcvData(timeframeCandles);
+    const contractVersion = indicator.metadata.contractSchemaVersion ?? 1;
+    const raw = contractVersion === 3
+      ? await executeIncrementalIndicator(indicator, ChartGenerator, ohlcvData)
+      : await indicator.run!({ ChartGenerator, ohlcvData });
     const canonical = canonicalizeOutput(raw, indicator, timeframe, timeframeCandles.length);
     totalOutputBytes += Buffer.byteLength(JSON.stringify({
       outputs: canonical.outputs,

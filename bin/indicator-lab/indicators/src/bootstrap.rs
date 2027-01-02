@@ -359,21 +359,74 @@ async fn merge_legacy_catalog(
     )
     .fetch_one(&mut *transaction)
     .await?;
-    let insert_sql = if target_has_code_id {
-        "INSERT INTO indicator_lab.catalog \
-         (id, code_id, name, description, contract_ts, source_sha256, contract_schema_version, created_at) \
-         SELECT id, 'LEGACY_' || replace(upper(id::text), '-', '_'), name, description, contract_ts, source_sha256, contract_schema_version, created_at \
-         FROM indicators.catalog ON CONFLICT DO NOTHING"
-    } else {
-        "INSERT INTO indicator_lab.catalog \
-         (id, name, description, contract_ts, source_sha256, contract_schema_version, created_at) \
-         SELECT id, name, description, contract_ts, source_sha256, contract_schema_version, created_at \
-         FROM indicators.catalog ON CONFLICT DO NOTHING"
-    };
-    transaction.execute(insert_sql).await?;
-
-    let unresolved_rows: bool = sqlx::query_scalar(
+    let target_has_output_schema: bool = sqlx::query_scalar(
         "SELECT EXISTS ( \
+             SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = 'indicator_lab' \
+               AND table_name = 'catalog' \
+               AND column_name = 'output_schema' \
+         )",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    let legacy_has_output_schema: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = 'indicators' \
+               AND table_name = 'catalog' \
+               AND column_name = 'output_schema' \
+         )",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    if legacy_has_output_schema && !target_has_output_schema {
+        transaction.rollback().await?;
+        return Err(
+            "indicators.catalog contains output schemas but indicator_lab.catalog has not applied the output-schema migration; migrate the target catalog before merging"
+                .into(),
+        );
+    }
+
+    let output_schema_columns = if target_has_output_schema {
+        ", output_schema"
+    } else {
+        ""
+    };
+    let output_schema_values = if target_has_output_schema && legacy_has_output_schema {
+        ", output_schema"
+    } else if target_has_output_schema {
+        ", NULL"
+    } else {
+        ""
+    };
+    let insert_sql = if target_has_code_id {
+        format!(
+            "INSERT INTO indicator_lab.catalog \
+             (id, code_id, name, description, contract_ts, source_sha256, contract_schema_version, created_at{output_schema_columns}) \
+             SELECT id, 'LEGACY_' || replace(upper(id::text), '-', '_'), name, description, contract_ts, source_sha256, contract_schema_version, created_at{output_schema_values} \
+             FROM indicators.catalog ON CONFLICT DO NOTHING"
+        )
+    } else {
+        format!(
+            "INSERT INTO indicator_lab.catalog \
+             (id, name, description, contract_ts, source_sha256, contract_schema_version, created_at{output_schema_columns}) \
+             SELECT id, name, description, contract_ts, source_sha256, contract_schema_version, created_at{output_schema_values} \
+             FROM indicators.catalog ON CONFLICT DO NOTHING"
+        )
+    };
+    transaction.execute(insert_sql.as_str()).await?;
+
+    let output_schema_comparison = if target_has_output_schema {
+        if legacy_has_output_schema {
+            "AND current.output_schema IS NOT DISTINCT FROM old.output_schema"
+        } else {
+            "AND current.output_schema IS NULL"
+        }
+    } else {
+        ""
+    };
+    let unresolved_rows: bool = sqlx::query_scalar(
+        &format!("SELECT EXISTS ( \
              SELECT 1 \
              FROM indicators.catalog AS old \
              WHERE NOT EXISTS ( \
@@ -383,11 +436,12 @@ async fn merge_legacy_catalog(
                    AND current.name IS NOT DISTINCT FROM old.name \
                    AND current.description IS NOT DISTINCT FROM old.description \
                    AND current.contract_ts IS NOT DISTINCT FROM old.contract_ts \
-                   AND current.source_sha256 IS NOT DISTINCT FROM old.source_sha256 \
-                   AND current.contract_schema_version IS NOT DISTINCT FROM old.contract_schema_version \
-                   AND current.created_at IS NOT DISTINCT FROM old.created_at \
-             ) \
-         )",
+                    AND current.source_sha256 IS NOT DISTINCT FROM old.source_sha256 \
+                    AND current.contract_schema_version IS NOT DISTINCT FROM old.contract_schema_version \
+                    AND current.created_at IS NOT DISTINCT FROM old.created_at \
+                    {output_schema_comparison} \
+              ) \
+          )"),
     )
     .fetch_one(&mut *transaction)
     .await?;

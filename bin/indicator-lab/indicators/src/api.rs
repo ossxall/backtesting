@@ -16,7 +16,7 @@ const MAX_REQUEST_BYTES: usize = 2_000_000;
 const MAX_NAME_CHARACTERS: usize = 120;
 const MAX_DESCRIPTION_CHARACTERS: usize = 2_000;
 const MAX_CONTRACT_CHARACTERS: usize = 200_000;
-const CONTRACT_SCHEMA_VERSION: i16 = 2;
+const CONTRACT_SCHEMA_VERSION: i16 = 3;
 #[derive(Clone)]
 struct AppState {
     pool: PgPool,
@@ -227,7 +227,7 @@ async fn validate_with_compiler(
             .get("schemaVersion")
             .and_then(serde_json::Value::as_i64)
             .and_then(|version| i16::try_from(version).ok())
-            .filter(|version| *version == 1 || *version == CONTRACT_SCHEMA_VERSION)
+            .filter(|version| (1..=CONTRACT_SCHEMA_VERSION).contains(version))
             .ok_or_else(ApiError::compiler_unavailable)?;
         let expected_keys: &[&str] = if schema_version == 1 {
             &["schemaVersion", "outputs", "visual"]
@@ -244,7 +244,7 @@ async fn validate_with_compiler(
         {
             return Err(ApiError::compiler_unavailable());
         }
-        let output_schema = if schema_version == CONTRACT_SCHEMA_VERSION {
+        let output_schema = if schema_version >= 2 {
             let schema = compiled
                 .get("outputSchema")
                 .ok_or_else(ApiError::compiler_unavailable)?;

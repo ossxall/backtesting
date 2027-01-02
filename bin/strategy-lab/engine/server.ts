@@ -970,7 +970,7 @@ function validateWorkerResult(
       typeof indicator.version !== "string" ||
       indicator.version.length === 0 ||
       indicator.version.length > 128 ||
-      ![1, 2].includes(indicator.schemaVersion as number) ||
+      ![1, 2, 3].includes(indicator.schemaVersion as number) ||
       !("parameters" in indicator) ||
       typeof indicator.codeId !== "string" ||
       typeof indicator.contractHash !== "string" ||
@@ -984,13 +984,15 @@ function validateWorkerResult(
       throw new TypeError("Worker artifact contains an unexpected indicator.");
     }
     const contract = input.contracts.find((entry) => entry.id === indicator.id);
-    const schemaMatchesPublishedContract = contract?.contractSchemaVersion === 2
+    const schemaMatchesPublishedContract = contract &&
+      [2, 3].includes(contract.contractSchemaVersion)
       ? isOutputSchema(contract.outputSchema) &&
         isOutputSchema(indicator.outputSchema) &&
         outputSchemasEqual(indicator.outputSchema, contract.outputSchema)
       : contract?.contractSchemaVersion === 1 &&
         !Object.hasOwn(indicator, "outputSchema");
-    const allowedIndicatorFields = contract?.contractSchemaVersion === 2
+    const allowedIndicatorFields = contract &&
+        [2, 3].includes(contract.contractSchemaVersion)
       ? ["id", "codeId", "version", "contractHash", "timeframe", "parameters", "schemaVersion", "outputSchema", "outputs", "visual"]
       : ["id", "codeId", "version", "contractHash", "timeframe", "parameters", "schemaVersion", "outputs", "visual"];
     if (
@@ -1005,7 +1007,7 @@ function validateWorkerResult(
     }
     seenIndicators.add(key);
     const indicatorLength = candleLengths[indicator.timeframe as Timeframe] ?? 0;
-    if (contract.contractSchemaVersion === 2) {
+    if ([2, 3].includes(contract.contractSchemaVersion)) {
       if (!isOutputSchema(contract.outputSchema)) {
         throw new TypeError("Published indicator has invalid output schema metadata.");
       }

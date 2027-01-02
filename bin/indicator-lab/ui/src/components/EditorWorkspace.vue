@@ -33,7 +33,7 @@ type IndicatorContractResult =
       visual: ChartDocument | null
     }
   | {
-      schemaVersion: 2
+      schemaVersion: 2 | 3
       outputSchema: IndicatorOutputSchema
       outputs: Readonly<Record<string, IndicatorSeriesOutput>>
       visual: ChartDocument | null

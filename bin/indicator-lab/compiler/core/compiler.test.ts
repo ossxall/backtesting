@@ -43,13 +43,13 @@ test("runs a contract and returns calculation outputs with a visual document", a
   assert.ok(logs.some((message) => message.includes("Validation succeeded")));
 });
 
-test("the compiler example is valid and returns the composite result", async () => {
+test("the incremental compiler example is valid and returns the aggregate result", async () => {
   const result = await compileContract(exampleContractSource);
 
   assert.equal(result.ok, true, result.ok ? undefined : result.errors.join("\n"));
   if (!result.ok) return;
 
-  assert.equal(result.result.schemaVersion, 1);
+  assert.equal(result.result.schemaVersion, 3);
   assert.equal(result.result.outputs.sma20?.values.length, 1_000);
   assert.equal(result.result.outputs.sma20?.values[0], null);
   assert.notEqual(result.result.outputs.sma20?.values[19], null);
@@ -82,6 +82,140 @@ test("validates and returns a static v2 output schema", async () => {
   assert.deepEqual(result.result.outputSchema, {
     rsi: { kind: "series", valueType: "number", nullable: true },
   });
+});
+
+test("runs a v3 factory once and awaits one ordered run per bar before visualizing", async () => {
+  const result = await compileContract(`
+    export async function createIndicator({ ChartGenerator }) {
+      const outputSchema = {
+        sequence: { kind: "series", valueType: "number", nullable: false },
+      } as const;
+      let sequence = 0;
+      let activeRuns = 0;
+
+      async function run({ bar }) {
+        if (Object.keys(bar).sort().join(",") !== "close,high,low,open,time,volume") {
+          throw new Error("bar contains fields outside the public OHLCV shape");
+        }
+        if (activeRuns !== 0) throw new Error("run calls overlapped");
+        activeRuns += 1;
+        await Promise.resolve();
+        sequence += 1;
+        activeRuns -= 1;
+        return { sequence };
+      }
+
+      function visual<
+        TTime extends number,
+        TSeries extends Readonly<Record<string, readonly (number | null)[]>>
+      >(timeline: readonly TTime[], series: TSeries) {
+        const generator = new ChartGenerator();
+        generator.createChart({
+          id: "sequence",
+          title: "Sequence",
+          timeline,
+        }).line(series.sequence, { id: "sequence", label: "Sequence", color: "orange" });
+        return generator.build();
+      }
+
+      return { outputSchema, run, visual };
+    }
+  `);
+
+  assert.equal(result.ok, true, result.ok ? undefined : result.errors.join("\n"));
+  if (!result.ok || result.result.schemaVersion !== 3) return;
+  assert.deepEqual(result.result.outputSchema, {
+    sequence: { kind: "series", valueType: "number", nullable: false },
+  });
+  assert.deepEqual(result.result.outputs.sequence?.values.slice(0, 3), [1, 2, 3]);
+  assert.equal(result.result.outputs.sequence?.values.length, 1_000);
+  assert.equal(result.result.visual?.charts[0]?.series[0]?.data.length, 1_000);
+  assert.equal(result.result.visual?.charts[0]?.title, "Sequence");
+});
+
+test("creates empty v3 outputs from the static schema and calls visual once", async () => {
+  const result = await compileContract(`
+    export function createIndicator({ ChartGenerator }) {
+      const outputSchema = {
+        value: { kind: "series", valueType: "number", nullable: true },
+      } as const;
+      function run(): never {
+        throw new Error("run must not be called without bars");
+      }
+      function visual<
+        TTime extends number,
+        TSeries extends Readonly<Record<string, readonly (number | null)[]>>
+      >(timeline: readonly TTime[], series: TSeries) {
+        if (timeline.length !== 0 || series.value.length !== 0) {
+          throw new Error("empty timeline and series were expected");
+        }
+        const generator = new ChartGenerator();
+        generator.createChart({ id: "empty", title: "Empty", timeline })
+          .line(series.value, { id: "value", label: "Value", color: "orange" });
+        return generator.build();
+      }
+      return { outputSchema, run, visual };
+    }
+  `, { barCount: 0 });
+
+  assert.equal(result.ok, true, result.ok ? undefined : result.errors.join("\n"));
+  if (!result.ok || result.result.schemaVersion !== 3) return;
+  assert.deepEqual(result.result.outputs.value?.values, []);
+  assert.equal(result.result.visual?.charts.length, 1);
+  assert.equal(result.result.visual?.charts[0]?.series[0]?.data.length, 0);
+});
+
+test("rejects v3 factories with mixed entrypoints, missing or extra emissions, and invalid values", async () => {
+  const mixed = await compileContract(`
+    export function createIndicator() { return { outputSchema: {}, run() {}, visual() {} }; }
+    export function run() { return { schemaVersion: 1, outputs: {}, visual: null }; }
+  `);
+  assert.equal(mixed.ok, false);
+  if (!mixed.ok) assert.match(mixed.errors.join("\\n"), /both run and createIndicator/);
+
+  const globalSchema = await compileContract(`
+    const outputSchema = {
+      value: { kind: "series", valueType: "number", nullable: false },
+    } as const;
+    export function createIndicator({}) {
+      return { outputSchema, run() { return { value: 1 }; }, visual() { return null; } };
+    }
+  `, { barCount: 1 });
+  assert.equal(globalSchema.ok, false);
+  if (!globalSchema.ok) assert.match(globalSchema.errors.join("\\n"), /not a static const JSON value/);
+
+  const missing = await compileContract(`
+    export function createIndicator({}) {
+      const outputSchema = {
+        value: { kind: "series", valueType: "number", nullable: false },
+      } as const;
+      return { outputSchema, run() { return {}; }, visual() { return null; } };
+    }
+  `, { barCount: 1 });
+  assert.equal(missing.ok, false);
+  if (!missing.ok) assert.match(missing.errors.join("\\n"), /exactly the keys declared/);
+
+  const extra = await compileContract(`
+    export function createIndicator({}) {
+      const outputSchema = {
+        value: { kind: "series", valueType: "number", nullable: false },
+      } as const;
+      return { outputSchema, run() { return { value: 1, other: 2 }; }, visual() { return null; } };
+    }
+  `, { barCount: 1 });
+  assert.equal(extra.ok, false);
+  if (!extra.ok) assert.match(extra.errors.join("\\n"), /exactly the keys declared/);
+
+  const nonFinite = await compileContract(`
+    export function createIndicator({}) {
+      const outputSchema = {
+        value: { kind: "series", valueType: "number", nullable: false },
+      } as const;
+      return { outputSchema, run() { return { value: NaN }; }, visual() { return null; } };
+    }
+  `, { barCount: 1 });
+  assert.equal(nonFinite.ok, false);
+  if (!nonFinite.ok) assert.match(nonFinite.errors.join("\\n"), /invalid value/);
 });
 
 test("rejects output schemas that depend on runtime data or can be mutated at runtime", async () => {
@@ -498,7 +632,7 @@ test("serves and compiles the contract from index.ts", async () => {
     const contractResponse = await fetch(`${baseUrl}/api/contract`);
     assert.equal(contractResponse.status, 200);
     const { source } = (await contractResponse.json()) as { source: string };
-    assert.match(source, /export function run/);
+    assert.match(source, /export function createIndicator/);
     assert.doesNotMatch(source, /CONTRACT START|CONTRACT END/);
 
     const compileResponse = await fetch(`${baseUrl}/api/compile`, {
@@ -521,7 +655,7 @@ test("serves and compiles the contract from index.ts", async () => {
 
     assert.equal(result.ok, true, result.ok ? undefined : result.errors.join("\n"));
     if (result.ok) {
-      assert.equal(result.result.schemaVersion, 2);
+      assert.equal(result.result.schemaVersion, 3);
       assert.deepEqual(Object.keys(result.result.outputSchema), [
         "macd",
         "signal",

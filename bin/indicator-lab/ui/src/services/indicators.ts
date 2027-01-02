@@ -79,9 +79,10 @@ export async function publishIndicator(input: {
     typeof payload.name !== 'string' ||
     typeof payload.description !== 'string' ||
     typeof payload.sha256 !== 'string' ||
-    ![1, 2].includes(payload.contractSchemaVersion as number) ||
+    ![1, 2, 3].includes(payload.contractSchemaVersion as number) ||
     (payload.contractSchemaVersion === 1 && payload.outputSchema !== null) ||
-    (payload.contractSchemaVersion === 2 && !isOutputSchema(payload.outputSchema)) ||
+    ([2, 3].includes(payload.contractSchemaVersion as number) &&
+      !isOutputSchema(payload.outputSchema)) ||
     typeof payload.createdAt !== 'string'
   ) {
     throw new IndicatorsServiceError(

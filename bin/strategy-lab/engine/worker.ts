@@ -135,9 +135,9 @@ async function loadIndicators(input: JobInput): Promise<Map<string, IndicatorMod
       !selectedIds.has(contract.id) ||
       typeof contract.codeId !== "string" ||
       !isSupportedCodeId(contract.codeId) ||
-      ![1, 2].includes(contract.contractSchemaVersion) ||
+      ![1, 2, 3].includes(contract.contractSchemaVersion) ||
       (contract.contractSchemaVersion === 1 && contract.outputSchema !== undefined) ||
-      (contract.contractSchemaVersion === 2 && !isOutputSchema(contract.outputSchema)) ||
+      ([2, 3].includes(contract.contractSchemaVersion) && !isOutputSchema(contract.outputSchema)) ||
       sha256(contract.contractTs) !== contract.sha256
     ) {
       throw new TypeError("Published indicator contract failed worker verification.");
@@ -149,8 +149,14 @@ async function loadIndicators(input: JobInput): Promise<Map<string, IndicatorMod
     const sourcePath = join(CODE_DIR, `indicator-${index}.ts`);
     await writeFile(sourcePath, contract.contractTs, { encoding: "utf8", mode: 0o400 });
     const imported = await import(pathToFileURL(sourcePath).href) as Partial<IndicatorModule>;
-    if (typeof imported.run !== "function") {
-      throw new TypeError(`Published indicator '${contract.id}' must export run().`);
+    if (
+      contract.contractSchemaVersion === 3
+        ? typeof imported.createIndicator !== "function" || typeof imported.run === "function"
+        : typeof imported.run !== "function" || typeof imported.createIndicator === "function"
+    ) {
+      throw new TypeError(
+        `Published indicator '${contract.id}' entry point does not match v${contract.contractSchemaVersion}.`,
+      );
     }
     const exported = imported.definition as Partial<IndicatorMetadata> | undefined;
     const metadata: IndicatorMetadata = {
@@ -165,8 +171,18 @@ async function loadIndicators(input: JobInput): Promise<Map<string, IndicatorMod
         : "contract-v1",
       parameters: exported?.parameters ?? {},
       outputNullability: exported?.outputNullability ?? {},
-      visualAllowsNull: exported?.visualAllowsNull ?? false,
+      visualAllowsNull: contract.contractSchemaVersion === 3
+        ? true
+        : exported?.visualAllowsNull ?? false,
     };
+    if (contract.contractSchemaVersion === 3) {
+      modules.set(contract.id, {
+        definition: metadata,
+        createIndicator: imported.createIndicator,
+        contractHash: contract.sha256,
+      });
+      continue;
+    }
     const run: IndicatorModule["run"] = async (context) => {
       const result = await imported.run!(context);
       if (contract.contractSchemaVersion === 1 &&

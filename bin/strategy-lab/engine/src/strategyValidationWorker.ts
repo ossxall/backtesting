@@ -342,9 +342,10 @@ function inspectPublishedIndicators(
     const seen = new Set<string>();
     for (const contract of selected) {
       if (
-        ![1, 2].includes(contract.contractSchemaVersion) ||
+        ![1, 2, 3].includes(contract.contractSchemaVersion) ||
         (contract.contractSchemaVersion === 1 && contract.outputSchema !== undefined) ||
-        (contract.contractSchemaVersion === 2 && !isOutputSchema(contract.outputSchema))
+        ([2, 3].includes(contract.contractSchemaVersion) &&
+          !isOutputSchema(contract.outputSchema))
       ) {
         diagnostics.push({
           severity: "error",
@@ -398,7 +399,8 @@ function getPrelude(
       : "never";
     const overloads = selected.map((contract, index) => {
       const outputType = `__SLOutputs_${timeframe.replace(/\W/g, "_")}_${index}`;
-      const outputShape = contract.contractSchemaVersion === 2 && contract.outputSchema
+      const outputShape = [2, 3].includes(contract.contractSchemaVersion) &&
+          contract.outputSchema
         ? `{ ${Object.entries(contract.outputSchema).map(([name, descriptor]) =>
           `${JSON.stringify(name)}: number${descriptor.nullable ? " | null" : ""}`
         ).join("; ")} }`

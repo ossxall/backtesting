@@ -64,7 +64,7 @@ function isPublishedIndicator(value: unknown): value is PublishedIndicator {
     typeof indicator.name === 'string' &&
     typeof indicator.description === 'string' &&
     typeof indicator.sha256 === 'string' &&
-    [1, 2].includes(indicator.contractSchemaVersion as number) &&
+    [1, 2, 3].includes(indicator.contractSchemaVersion as number) &&
     (indicator.contractSchemaVersion === 1
       ? indicator.outputSchema === null
       : isOutputSchema(indicator.outputSchema)) &&

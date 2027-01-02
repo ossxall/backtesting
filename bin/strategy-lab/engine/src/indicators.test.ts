@@ -65,6 +65,53 @@ const typedFixture: IndicatorModule = {
   },
 };
 
+let incrementalFactoryCalls = 0;
+let incrementalVisualCalls = 0;
+const incrementalFixture: IndicatorModule = {
+  definition: {
+    id: "incremental",
+    version: "3.0.0",
+    contractSchemaVersion: 3,
+    outputSchema: {
+      sequence: {
+        kind: "series",
+        valueType: "number",
+        nullable: false,
+      },
+    },
+  },
+  createIndicator() {
+    incrementalFactoryCalls += 1;
+    let sequence = 0;
+    return {
+      outputSchema: {
+        sequence: {
+          kind: "series",
+          valueType: "number",
+          nullable: false,
+        },
+      },
+      async run({ bar }) {
+        expect(Object.keys(bar).sort()).toEqual([
+          "close",
+          "high",
+          "low",
+          "open",
+          "time",
+          "volume",
+        ]);
+        await Promise.resolve();
+        sequence += 1;
+        return { sequence };
+      },
+      visual(timeline, series) {
+        incrementalVisualCalls += 1;
+        return { timeline, series };
+      },
+    };
+  },
+};
+
 function candles(count: number, timeframeMs: number): Candle[] {
   return Array.from({ length: count }, (_, index) => ({
     index,
@@ -163,7 +210,7 @@ describe("indicator contract", () => {
     const changedSchema: IndicatorModule = {
       ...typedFixture,
       run({ ohlcvData }) {
-        const result = typedFixture.run({ ChartGenerator: null, ohlcvData });
+        const result = typedFixture.run!({ ChartGenerator: null, ohlcvData });
         return {
           ...result,
           outputSchema: {
@@ -200,6 +247,91 @@ describe("indicator contract", () => {
     }, {
       indicators: { "1m": ["typed"] },
     }, new Map([["typed", nullOutput]]))).rejects.toThrow(/violates its output schema/);
+  });
+
+  test("creates a fresh v3 factory per timeframe and visualizes complete series once", async () => {
+    incrementalFactoryCalls = 0;
+    incrementalVisualCalls = 0;
+    const [minute, halfHour] = await runIndicators({
+      "1m": candles(3, 60_000),
+      "30m": candles(2, 30 * 60_000),
+    }, {
+      indicators: {
+        "1m": ["incremental"],
+        "30m": ["incremental"],
+      },
+    }, new Map([["incremental", incrementalFixture]]));
+
+    expect(incrementalFactoryCalls).toBe(2);
+    expect(incrementalVisualCalls).toBe(2);
+    expect(minute?.schemaVersion).toBe(3);
+    expect(halfHour?.schemaVersion).toBe(3);
+    expect((minute?.outputs.sequence as { values: number[] }).values).toEqual([1, 2, 3]);
+    expect((halfHour?.outputs.sequence as { values: number[] }).values).toEqual([1, 2]);
+    expect(minute?.outputSchema).toEqual(incrementalFixture.definition.outputSchema);
+    expect(minute?.visual).toMatchObject({
+      timeline: candles(3, 60_000).map(({ time }) => time),
+      series: { sequence: [1, 2, 3] },
+    });
+  });
+
+  test("calls v3 visual once with empty aligned series when a timeframe has no candles", async () => {
+    incrementalFactoryCalls = 0;
+    incrementalVisualCalls = 0;
+    const [indicator] = await runIndicators({
+      "1m": [],
+    }, {
+      indicators: { "1m": ["incremental"] },
+    }, new Map([["incremental", incrementalFixture]]));
+
+    expect(incrementalFactoryCalls).toBe(1);
+    expect(incrementalVisualCalls).toBe(1);
+    expect(indicator?.schemaVersion).toBe(3);
+    expect(indicator?.outputs.sequence).toEqual({ kind: "series", values: [] });
+    expect(indicator?.visual).toEqual({ timeline: [], series: { sequence: [] } });
+  });
+
+  test("validates v3 emissions against the schema copy captured before run", async () => {
+    const mutableSchema: {
+      sequence: {
+        kind: "series";
+        valueType: "number";
+        nullable: boolean;
+      };
+    } = {
+      sequence: {
+        kind: "series",
+        valueType: "number",
+        nullable: false,
+      },
+    };
+    const mutatingFixture: IndicatorModule = {
+      definition: {
+        id: "mutating",
+        version: "3.0.0",
+        contractSchemaVersion: 3,
+        outputSchema: mutableSchema,
+      },
+      createIndicator() {
+        return {
+          outputSchema: mutableSchema,
+          run() {
+            mutableSchema.sequence.nullable = true;
+            return { sequence: null };
+          },
+          visual() {
+            return null;
+          },
+        };
+      },
+    };
+
+    await expect(runIndicators({
+      "1m": candles(1, 60_000),
+    }, {
+      indicators: { "1m": ["mutating"] },
+    }, new Map([["mutating", mutatingFixture]])))
+      .rejects.toThrow(/invalid 'sequence' value/);
   });
 
   test("rejects unknown configured indicators", async () => {

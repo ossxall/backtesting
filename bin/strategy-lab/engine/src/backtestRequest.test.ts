@@ -142,7 +142,7 @@ describe("backtest HTTP request validation", () => {
     });
   });
 
-  test("accepts v2 published metadata only when its output schema is valid", async () => {
+  test("accepts v2 and v3 published metadata only when their output schemas are valid", async () => {
     const contractTs = "export function run() { return {}; }";
     const outputSchema = {
       rsi: { kind: "series" as const, valueType: "number" as const, nullable: true },
@@ -165,6 +165,27 @@ describe("backtest HTTP request validation", () => {
       contractTs,
       sha256: sha256(contractTs),
       contractSchemaVersion: 2,
+      outputSchema,
+    });
+
+    const resolvedV3 = await resolvePublishedIndicatorContracts(
+      requestWithIndicators(),
+      "http://127.0.0.1:3003",
+      async () => Response.json({
+        id: indicatorId,
+        contractTs,
+        sha256: sha256(contractTs),
+        codeId: "RSI_V3",
+        contractSchemaVersion: 3,
+        outputSchema,
+      }),
+    );
+    expect(resolvedV3.get(indicatorId)).toEqual({
+      id: indicatorId,
+      codeId: "RSI_V3",
+      contractTs,
+      sha256: sha256(contractTs),
+      contractSchemaVersion: 3,
       outputSchema,
     });
 
@@ -193,7 +214,7 @@ describe("backtest HTTP request validation", () => {
     const request = requestWithIndicators();
     const responses = [
       { id: "00000000-0000-4000-8000-000000000000", codeId: "RSI_V1", contractTs: "x", sha256: sha256("x"), contractSchemaVersion: 1 },
-      { id: indicatorId, codeId: "RSI_V1", contractTs: "x", sha256: sha256("x"), contractSchemaVersion: 3 },
+      { id: indicatorId, codeId: "RSI_V1", contractTs: "x", sha256: sha256("x"), contractSchemaVersion: 4 },
       { id: indicatorId, codeId: "RSI_V1", contractTs: "changed", sha256: sha256("original"), contractSchemaVersion: 1 },
     ];
 

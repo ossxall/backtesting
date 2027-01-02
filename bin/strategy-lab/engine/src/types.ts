@@ -48,6 +48,7 @@ export interface Candle {
 }
 
 export type OhlcvBar = Omit<Candle, "index">;
+export type IndicatorBar = Readonly<OhlcvBar>;
 
 export interface IndicatorMetadata {
   id: string;
@@ -68,14 +69,27 @@ export interface IndicatorResult {
   visual: unknown;
 }
 
+export interface IncrementalIndicatorInstance {
+  outputSchema: IndicatorOutputSchema;
+  run: (input: { bar: IndicatorBar }) =>
+    Readonly<Record<string, number | null>> |
+    Promise<Readonly<Record<string, number | null>>>;
+  visual: (
+    timeline: readonly number[],
+    series: Readonly<Record<string, readonly (number | null)[]>>,
+  ) => unknown | Promise<unknown>;
+}
+
 export interface IndicatorModule {
   definition: IndicatorMetadata;
   /** Present only for an immutable, remotely published implementation. */
   contractHash?: string;
-  run: (input: {
+  run?: (input: {
     ChartGenerator: unknown;
     ohlcvData: readonly OhlcvBar[];
   }) => IndicatorResult | Promise<IndicatorResult>;
+  createIndicator?: (input: { ChartGenerator: unknown }) =>
+    IncrementalIndicatorInstance | Promise<IncrementalIndicatorInstance>;
 }
 
 export type StrategyDecision = {

@@ -46,17 +46,25 @@ npm --prefix ui install
 npm --prefix ui run dev
 ```
 
-The compiler serves the complete contract source in `compiler/index.ts`. A
-contract must export `run({ ohlcvData, ChartGenerator })` and return an
-`IndicatorContractResult`. New contracts use `schemaVersion: 2` and a static,
-top-level `outputSchema` with one descriptor per named per-bar output. Each
-descriptor declares `kind: "series"`, `valueType: "number"`, and an explicit
-`nullable` boolean. Output keys must match `^[A-Za-z][A-Za-z0-9_]*$`; each
-series must align with the input bars and contain only finite numbers or `null`.
-The existing v1 format remains supported for previously published contracts.
-A bare `ChartDocument` is rejected; there is no legacy adapter. The editor
-retains the complete result and passes only `result.visual` to the chart preview.
-Calculation outputs remain separate from visual series and primitive IDs.
+The compiler serves the complete contract source in `compiler/index.ts`. New
+contracts export `createIndicator({ ChartGenerator })`, which creates fresh
+state and returns a static `outputSchema`, `run`, and `visual`. The compiler
+passes one final OHLCV bar to `run({ bar })` at a time in chronological order;
+the bar contains only `open`, `high`, `low`, `close`, `volume`, and `time`.
+There are no revisions, provisional-bar events, or `index` field in this
+protocol. Each run emits exactly one finite number or permitted `null` for
+every declared output. After all bars, the compiler calls `visual(timeline,
+series)` once with complete aligned series. Empty input creates empty outputs
+from the static schema and still calls `visual` once.
+
+The aggregate result uses `schemaVersion: 3`, top-level `outputSchema`, named
+`outputs`, and `visual`. Each descriptor declares `kind: "series"`,
+`valueType: "number"`, and an explicit `nullable` boolean. Output keys must
+match `^[A-Za-z][A-Za-z0-9_]*$`; calculation outputs remain separate from
+visual series and primitive IDs. Existing v1/v2 `run({ ohlcvData,
+ChartGenerator })` contracts remain supported on the legacy path and are not
+reinterpreted. A bare `ChartDocument` is rejected. The editor retains the
+complete result and passes only `result.visual` to the chart preview.
 
 The agent writes unified contracts to
 `sessions/<session_id>/indicator/contract.ts` and validates them through the
