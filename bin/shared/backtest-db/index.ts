@@ -18,13 +18,12 @@ import { randomBytes } from "node:crypto";
 import {
   mkdir,
   open,
-  readFile,
   rename,
   unlink,
   type FileHandle,
 } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { kill, pid } from "node:process";
+import { pid } from "node:process";
 
 const DATA_MAGIC = Buffer.from("BTDB", "ascii");
 const INDEX_MAGIC = Buffer.from("BTIX", "ascii");
@@ -270,55 +269,31 @@ function lockPathFor(dataPath: string): string {
   return `${dataPath}.lock`;
 }
 
-async function lockOwnerIsAlive(path: string): Promise<boolean> {
-  let contents: string;
-  try {
-    contents = await readFile(path, "utf8");
-  } catch (error) {
-    if (isNodeError(error, "ENOENT")) return false;
-    throw error;
-  }
-  const ownerPid = Number(contents.trim());
-  if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0) return true;
-  try {
-    kill(ownerPid, 0);
-    return true;
-  } catch (error) {
-    if (isNodeError(error, "ESRCH")) return false;
-    // EPERM means that the process exists but is owned by another user.
-    if (isNodeError(error, "EPERM")) return true;
-    throw error;
-  }
-}
-
 async function tryAcquireFileLock(path: string): Promise<FileHandle | null> {
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    try {
-      const handle = await open(path, "wx", 0o600);
-      try {
-        await handle.writeFile(`${pid}\n`);
-        await handle.sync();
-        return handle;
-      } catch (error) {
-        await handle.close().catch(() => {});
-        await unlink(path).catch(() => {});
-        throw error;
-      }
-    } catch (error) {
-      if (!isNodeError(error, "EEXIST")) throw error;
-      if (await lockOwnerIsAlive(path)) return null;
-      await unlink(path).catch((unlinkError) => {
-        if (!isNodeError(unlinkError, "ENOENT")) throw unlinkError;
-      });
-    }
+  let handle: FileHandle;
+  try {
+    handle = await open(path, "wx", 0o600);
+  } catch (error) {
+    if (isNodeError(error, "EEXIST")) return null;
+    throw error;
   }
-  return null;
+  try {
+    await handle.writeFile(`${pid}\n`);
+    await handle.sync();
+    return handle;
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await unlink(path).catch(() => {});
+    throw error;
+  }
 }
 
 async function acquireFileLock(path: string): Promise<FileHandle> {
   const handle = await tryAcquireFileLock(path);
   if (handle === null) {
-    throw new Error("Another writer is active for this backtest database");
+    throw new Error(
+      "Another writer is active or a stale lock requires manual recovery",
+    );
   }
   return handle;
 }
@@ -779,6 +754,7 @@ class BacktestDatabaseImpl implements BacktestDatabase {
   private indexHandle: FileHandle;
   private readonly fileIdBytes: Buffer;
   private operationTail: Promise<void> = Promise.resolve();
+  private closePromise: Promise<void> | null = null;
   private closing = false;
   private closed = false;
 
@@ -806,7 +782,6 @@ class BacktestDatabaseImpl implements BacktestDatabase {
 
   appendBatch(records: readonly BacktestRecord[]): Promise<void> {
     return this.enqueue(async () => {
-      this.ensureOpen();
       if (!Array.isArray(records)) {
         throw new TypeError("records must be an array");
       }
@@ -1030,14 +1005,24 @@ class BacktestDatabaseImpl implements BacktestDatabase {
   }
 
   async close(): Promise<void> {
+    if (this.closePromise !== null) {
+      await this.closePromise;
+      return;
+    }
     if (this.closed) return;
     this.closing = true;
-    await this.operationTail;
-    this.closed = true;
-    await Promise.all([this.dataHandle.close(), this.indexHandle.close()]);
+    this.closePromise = (async () => {
+      await this.operationTail;
+      this.closed = true;
+      await Promise.all([this.dataHandle.close(), this.indexHandle.close()]);
+    })();
+    await this.closePromise;
   }
 
   private enqueue(operation: () => Promise<void>): Promise<void> {
+    if (this.closed || this.closing) {
+      return Promise.reject(new Error("Backtest database is closed"));
+    }
     const result = this.operationTail.then(operation);
     this.operationTail = result.then(
       () => undefined,

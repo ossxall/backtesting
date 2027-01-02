@@ -22,7 +22,10 @@ existing file and exposes only committed batches. It repairs an incomplete tail
 when no writer is active; a concurrent open leaves the in-progress tail intact
 and exposes only the preceding commits. Appends acquire an exclusive sidecar
 lock, and a handle whose data file changed since it opened must be reopened
-before it can append.
+before it can append. Lock files are never reclaimed automatically: after a
+writer crash, verify that no writer is running and remove the matching `.lock`
+file before appending again. This avoids mistaking another process's newly
+acquired lock for an abandoned one.
 
 Both functions return the same API, including `appendBatch`. Multiple readers
 see only committed batches present when they open the file.

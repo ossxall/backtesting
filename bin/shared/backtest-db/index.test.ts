@@ -36,6 +36,29 @@ afterEach(async () => {
 });
 
 describe("backtest database records and cursors", () => {
+  test("close waits for appends that were already queued", async () => {
+    const path = await temporaryPath();
+    const db = await createBacktestDb(path);
+
+    const firstAppend = db.appendBatch([record(1n, "one")]);
+    const secondAppend = db.appendBatch([record(2n, "two")]);
+    const closing = db.close();
+    const closingAgain = db.close();
+    await expect(db.appendBatch([record(3n, "three")])).rejects.toThrow(
+      "Backtest database is closed",
+    );
+
+    await Promise.all([firstAppend, secondAppend, closing, closingAgain]);
+
+    const reopened = await openBacktestDb(path);
+    try {
+      expect(reopened.length).toBe(2n);
+      expect((await reopened.last())?.record).toEqual(record(2n, "two"));
+    } finally {
+      await reopened.close();
+    }
+  });
+
   test("appends batches and supports exact, sequential, and bounded reads", async () => {
     const path = await temporaryPath();
     const db = await createBacktestDb(path);
@@ -208,6 +231,36 @@ describe("recovery and index rebuild", () => {
     try {
       expect((await stat(path)).size).toBe(committedSize);
       expect(recovered.length).toBe(1n);
+    } finally {
+      await recovered.close();
+    }
+  });
+
+  test("does not automatically remove an abandoned writer lock", async () => {
+    const path = await temporaryPath();
+    const db = await createBacktestDb(path);
+    await db.appendBatch([record(1n, "one")]);
+    await db.close();
+
+    const lockPath = `${path}.lock`;
+    await writeFile(lockPath, "999999999\n");
+
+    const reader = await openBacktestDb(path);
+    try {
+      expect((await reader.first())?.record).toEqual(record(1n, "one"));
+      await expect(reader.appendBatch([record(2n, "two")])).rejects.toThrow(
+        "stale lock requires manual recovery",
+      );
+      expect(await readFile(lockPath, "utf8")).toBe("999999999\n");
+    } finally {
+      await reader.close();
+      await rm(lockPath);
+    }
+
+    const recovered = await openBacktestDb(path);
+    try {
+      await recovered.appendBatch([record(2n, "two")]);
+      expect(recovered.length).toBe(2n);
     } finally {
       await recovered.close();
     }
