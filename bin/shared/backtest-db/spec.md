@@ -34,6 +34,12 @@ La regla aplica entre registros del mismo lote y entre lotes consecutivos. Un
 timestamp igual al último timestamp confirmado, o menor que este, se rechaza.
 Por tanto, cada archivo contiene como máximo un registro por timestamp.
 
+`appendBatch` debe rechazar un lote que contenga timestamps repetidos o que no
+estén en orden estrictamente creciente, así como uno cuyo primer timestamp no
+sea mayor que el último timestamp confirmado. El rechazo no confirma ninguno
+de los registros del lote. Los registros con timestamps repetidos no se
+combinan automáticamente.
+
 Quien escribe debe ordenar los registros antes de añadirlos. Si la aplicación
 produce varios resultados para el mismo instante, debe combinarlos en un único
 payload para ese timestamp o definir una versión futura del formato con una
@@ -100,9 +106,11 @@ lotes confirmados.
 de payload y el orden estricto de timestamps, incluyendo la comparación con el
 último registro confirmado. Un lote vacío es una operación sin efecto.
 
-Los registros confirmados nunca se actualizan ni se eliminan. Si ocurre un
-fallo antes del commit, la cola incompleta no es visible y puede descartarse
-durante la recuperación; los lotes confirmados anteriores deben conservarse.
+Los registros confirmados de una base de datos válida nunca se actualizan ni
+se eliminan individualmente. Si ocurre un fallo antes del commit, la cola
+incompleta no es visible y puede descartarse durante la recuperación; los lotes
+confirmados anteriores permanecen válidos. La política del motor para descartar
+la salida completa de una ejecución fallida se define en la sección 9.
 Una llamada de append se considera exitosa después de que el commit del lote
 haya sido persistido según la política de durabilidad de la implementación.
 
@@ -164,8 +172,13 @@ prev(cursor) -> record/cursor o EOF
 
 Cada archivo mantiene su propio índice y secuencia de commits. No existe una
 transacción atómica que abarque simultáneamente el lote de entrada y el lote
-de salida; la recuperación del progreso del motor debe manejarse mediante un
-checkpoint externo o reconciliando los archivos.
+de salida.
+
+Una ejecución no es reanudable. Ante cualquier fallo que interrumpa el
+backtest, el motor debe descartar todos los resultados y el progreso generados
+por esa ejecución, incluidos los archivos de salida, sus índices y cualquier
+checkpoint, e iniciar una nueva ejecución desde el primer registro de la
+entrada. Los datos fuente de entrada no se modifican ni se descartan.
 
 ## 10. Errores mínimos
 
