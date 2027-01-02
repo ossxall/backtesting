@@ -1310,8 +1310,8 @@ mod tests {
     #[test]
     fn generation_phases_use_their_reasoning_budgets() {
         let budgets = TokenBudgets::default();
-        assert_eq!(reasoning_budget(&budgets, "specIndicator"), 4_096);
-        assert_eq!(reasoning_budget(&budgets, "specIndicator/retry"), 2_048);
+        assert_eq!(reasoning_budget(&budgets, "specIndicator"), 8_192);
+        assert_eq!(reasoning_budget(&budgets, "specIndicator/retry"), 4_096);
         assert_eq!(
             reasoning_budget(&budgets, "Interpreter"),
             budgets.default_reasoning_max_tokens
@@ -1323,10 +1323,10 @@ mod tests {
     }
 
     #[test]
-    fn specification_generation_uses_a_64k_output_budget() {
+    fn specification_generation_uses_a_96k_output_budget() {
         let budgets = TokenBudgets::default();
-        assert_eq!(max_output_budget(&budgets, "specIndicator"), 65_536);
-        assert_eq!(max_output_budget(&budgets, "specIndicator/retry"), 65_536);
+        assert_eq!(max_output_budget(&budgets, "specIndicator"), 98_304);
+        assert_eq!(max_output_budget(&budgets, "specIndicator/retry"), 98_304);
         assert_eq!(
             max_output_budget(&budgets, "Interpreter"),
             budgets.default_max_output_tokens

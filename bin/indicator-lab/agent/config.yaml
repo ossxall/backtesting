@@ -4,12 +4,12 @@ chat:
   timeout_seconds: 1800
   token_budgets:
     default_max_output_tokens: 8192
-    spec_indicator_max_output_tokens: 65536
+    spec_indicator_max_output_tokens: 98304
     babel_agent_max_output_tokens: 16384
     default_reasoning_max_tokens: 4096
     retry_reasoning_max_tokens: 1024
-    spec_indicator_reasoning_max_tokens: 4096
-    spec_indicator_retry_reasoning_max_tokens: 2048
+    spec_indicator_reasoning_max_tokens: 8192
+    spec_indicator_retry_reasoning_max_tokens: 4096
     openrouter_max_output_tokens: 16384
 
 implementation_memory:

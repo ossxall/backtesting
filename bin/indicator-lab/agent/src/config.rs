@@ -113,12 +113,12 @@ impl Default for TokenBudgets {
     fn default() -> Self {
         Self {
             default_max_output_tokens: 8_192,
-            spec_indicator_max_output_tokens: 65_536,
+            spec_indicator_max_output_tokens: 98_304,
             babel_agent_max_output_tokens: 16_384,
             default_reasoning_max_tokens: 4_096,
             retry_reasoning_max_tokens: 1_024,
-            spec_indicator_reasoning_max_tokens: 4_096,
-            spec_indicator_retry_reasoning_max_tokens: 2_048,
+            spec_indicator_reasoning_max_tokens: 8_192,
+            spec_indicator_retry_reasoning_max_tokens: 4_096,
             openrouter_max_output_tokens: 16_384,
         }
     }
