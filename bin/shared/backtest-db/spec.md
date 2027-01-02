@@ -64,6 +64,37 @@ datos empieza con una cabecera que identifica el formato y su versión. Una
 implementación debe rechazar versiones no compatibles y no debe interpretar
 datos reservados como registros.
 
+### 4.1 Codificación de la versión 1
+
+Para interoperabilidad, la versión 1 fija estas cabeceras y marcadores:
+
+```text
+Cabecera de datos (32 bytes):
+  0..3   "BTDB"
+  4..5   versión u16 = 1
+  6..7   tamaño de cabecera u16 = 32
+  8..23  identificador aleatorio del archivo (16 bytes)
+  24..31 reservado, todo cero
+
+Inicio de lote (20 bytes):
+  0..3   "BTBS"
+  4..11  identificador de lote u64, desde cero y consecutivo
+  12..15 cantidad esperada u32, mayor que cero
+  16..19 reservado, todo cero
+
+Commit de lote (28 bytes):
+  0..3   "BTBC"
+  4..11  identificador de lote u64
+  12..15 cantidad de registros u32
+  16..23 longitud u64 de todos los frames del lote
+  24..27 checksum CRC32C del inicio de lote y todos sus frames
+```
+
+El CRC32C usa el polinomio reflejado `0x82F63B78`, valor inicial
+`0xFFFFFFFF` y XOR final `0xFFFFFFFF`. Incluye los bytes completos del inicio
+de lote y de cada frame, en el orden almacenado. La cabecera de datos y el
+marcador de commit no forman parte de ese checksum.
+
 ## 5. Codificación de registros
 
 Cada registro se almacena como un frame:
@@ -180,6 +211,24 @@ registros:
   frame solo.
 - La lectura solo incluye registros de lotes confirmados. Un lote nunca divide
   un registro ni mezcla registros no confirmados.
+
+El índice de la versión 1 usa una cabecera de 32 bytes (`"BTIX"`, versión u16,
+tamaño u16, el identificador de archivo de 16 bytes y cantidad u64), seguida
+de las entradas de 24 bytes de la sección 7:
+
+```text
+  0..3   "BTIX"
+  4..5   versión u16 = 1
+  6..7   tamaño de cabecera u16 = 32
+  8..23  identificador de archivo de la cabecera de datos
+  24..31 cantidad de entradas u64
+```
+
+En estado estable, el índice corresponde exactamente a los registros
+confirmados. Durante un append puede contener temporalmente entradas del lote
+en curso; los lectores deben limitarse al prefijo confirmado y nunca exponer
+esas entradas. La recuperación vuelve a generar un índice exacto desde el
+archivo `.bin`.
 
 ## 9. Flujo del motor de backtest
 
