@@ -143,7 +143,7 @@ La implementación debe ofrecer operaciones equivalentes a:
 
 ```text
 appendBatch(records)
-readBatch(cursor, maxRecords, maxBytes)
+readBatch(cursor, maxRecords, maxBytes) -> { records: [{ record, cursor }], nextCursor }
 findExact(timeNs) -> record o not-found
 first() -> record/cursor o EOF
 last() -> record/cursor o EOF
@@ -160,10 +160,60 @@ prev(cursor) -> record/cursor o EOF
   `maxBytes`, puede devolverse ese único registro para garantizar progreso.
 - Al alcanzar el principio o el final, `prev` o `next` devuelve `EOF`.
 
+### 8.1 Semántica de `readBatch` y cursores
+
+Para que un consumidor pueda avanzar por un archivo sin saltar ni repetir
+registros:
+
+- `cursor` identifica el primer registro que se intentará leer y se incluye en
+  el resultado.
+- La respuesta contiene cada registro con su cursor y `nextCursor`, que
+  identifica el primer registro que no se devolvió. Si no quedan registros
+  confirmados, `nextCursor` es `EOF`. Un lote vacío devuelve `EOF` como
+  `nextCursor`.
+- El consumidor continúa pasando `nextCursor` a la siguiente llamada. Los
+  cursores siguen siendo válidos mientras el archivo no se reemplace; un cursor
+  de otro archivo se rechaza.
+- `maxRecords` y `maxBytes` deben ser mayores que cero. `maxBytes` cuenta el
+  tamaño serializado de los frames devueltos, sin contar el índice ni los
+  metadatos de lote. Si el primer frame excede `maxBytes`, se devuelve ese
+  frame solo.
+- La lectura solo incluye registros de lotes confirmados. Un lote nunca divide
+  un registro ni mezcla registros no confirmados.
+
 ## 9. Flujo del motor de backtest
 
-1. El motor abre `backtest.bin` y obtiene un cursor inicial.
-2. Lee el siguiente lote con `readBatch`.
+### 9.1 Preparación de datasets grandes
+
+La conversión de CSV a `.bin` es responsabilidad de la aplicación; el formato
+no define una codificación CSV ni un mapeo de columnas. Para fuentes grandes,
+el importador debe leer el CSV de forma incremental, convertir filas a
+`(timeNs, payload)` y llamar a `appendBatch` con lotes acotados. No necesita
+cargar el CSV ni el `.bin` completos en memoria.
+
+El importador debe validar el límite de 16 MiB por payload y el orden temporal
+estrictamente creciente exigido por `appendBatch`. Si el CSV no está ordenado
+por `timeNs`, debe ordenarse antes de escribir (por ejemplo, mediante
+ordenamiento externo); las filas con el mismo timestamp deben combinarse en un
+payload o rechazarse. El formato no las combina automáticamente.
+
+Para una ejecución finita, la conversión debe haber terminado y todos sus
+lotes deben estar confirmados antes de que el motor empiece a leer la entrada.
+La aplicación debe coordinar esa finalización; el formato no incluye una marca
+de «dataset completo». Así, el `EOF` de la ejecución representa el final de la
+entrada y no simplemente el final temporal de los datos confirmados hasta ese
+momento.
+
+Los offsets y ordinales del índice son `u64`; el formato no fija un tamaño
+máximo agregado para el archivo. La implementación sigue limitada por el
+sistema operativo y el filesystem. Cada registro añade al menos 20 bytes de
+frame además del payload, y cada entrada del índice ocupa 24 bytes, sin contar
+cabeceras ni metadatos de lotes. La implementación puede mantener el índice en
+memoria o mapearlo a memoria, como se indica en la sección 7.
+
+1. El motor abre `backtest.bin` y obtiene el cursor inicial con `first()`; si
+   devuelve `EOF`, la entrada está vacía.
+2. Lee el siguiente lote con `readBatch` y continúa con `nextCursor`.
 3. Procesa sus registros.
 4. Ordena los resultados por `timeNs` y los añade con `appendBatch` a
    `result.bin`. Los resultados deben tener timestamps únicos y estrictamente
